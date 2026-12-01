@@ -24,8 +24,7 @@
       <a href="#assist" data-icon="spark">Assist</a>
 
       <a href="#explore" data-icon="spark">Explore</a>
-
-
+      <a href="#council" data-icon="spark">Council</a>
       <a href="#agent" data-icon="spark">Agent</a>
       <a href="#language" data-icon="book">Language</a>
     </nav>
@@ -124,6 +123,38 @@
         <div class="panel"><div class="panel-heading"><h2>Rounds</h2><span class="meta" id="explore-status" aria-live="polite"></span></div><div id="explore-output"></div></div>
       </div>
     </section>
+    <section id="council" class="tab-page" hidden>
+      <div class="page-heading"><h1>Council of models</h1></div>
+      <div class="assist-layout">
+        <form id="council-form" class="panel">
+          <div class="panel-heading"><h2>Idea</h2></div>
+          <div class="form-body">
+            <label class="sr-only" for="council-idea">Describe an idea, in any language</label>
+            <textarea id="council-idea" required rows="8" placeholder="Describe an idea, in any language. Each member model proposes WSL statements on its own, the members review each other's statements anonymously, a chairman decides what to measure, and WSBench measures."></textarea>
+            <p id="council-prefill" class="meta" hidden></p>
+            <label class="field" for="council-target">Target model<select id="council-target"><option>pythia-14m</option><option>neox-tiny</option></select></label>
+            <div class="rule"></div>
+            <h3>Members</h3>
+            <div class="fields">
+              <label class="field" for="council-members">Members: 2–5 model IDs, comma-separated<input id="council-members" type="text" required autocomplete="off" spellcheck="false"></label>
+              <label class="field" for="council-light">Light members: see only the idea and their own statements<input id="council-light" type="text" autocomplete="off" spellcheck="false" placeholder="none"></label>
+              <label class="field" for="council-chairman">Chairman<input id="council-chairman" type="text" required list="model-choices" autocomplete="off" spellcheck="false"></label>
+              <label class="checkbox" id="council-light-chair" hidden><input type="checkbox" id="council-allow-light-chair"> Let this light member chair: it then sees the other members' statements</label>
+              <label class="field" for="council-budget">Budget in USD<input id="council-budget" type="number" min="0.01" max="5" step="0.01" value="1" required></label>
+            </div>
+            <div id="council-fable-warning" class="notice" hidden>Fable may refuse prompts that contain other models' output. <span id="council-fable-why"></span></div>
+            <p class="meta">Each member proposes once (plus a repair turn if its WSL does not parse), full members review the others' statements, light members predict their own, and the chairman decides and, after the measurement, concludes: about 8 calls with the default members, estimated at $0.15–0.25 (not measured live). The first stage always runs and can exceed a small budget. Before each later paid stage the council stops paying if the budget would probably be exceeded, and a free rule decides. The measurement runs locally and costs nothing.</p>
+            <p id="council-error" class="notice" role="alert" hidden></p>
+            <div class="actions">
+              <button type="submit" class="primary" id="council-run" data-icon="play">Convene &amp; measure</button>
+              <button type="submit" id="council-decide">Decide only</button>
+              <button type="button" id="council-cancel" hidden>Cancel</button>
+            </div>
+          </div>
+        </form>
+        <div class="panel"><div class="panel-heading"><h2>Council</h2><span class="meta" id="council-status" aria-live="polite"></span></div><div id="council-output"></div></div>
+      </div>
+    </section>
     <section id="agent" class="tab-page" hidden>
       <div class="page-heading"><h1>Research agent</h1></div>
       <div class="assist-layout">
@@ -135,6 +166,7 @@
             <label class="field" for="agent-budget">Budget for a new conversation, in USD<input id="agent-budget" type="number" min="0.5" max="20" step="0.5" value="2" required></label>
             <p class="meta">A Claude agent on the Claude Platform plans and reasons; WSBench measures. The agent is billed to your Anthropic credits and stops when the budget is spent. Sessions are kept on the Claude Platform until you delete them there.</p>
             <div id="agent-nokey" class="notice" hidden>Set ANTHROPIC_API_KEY on the server to use the agent.</div>
+            <p id="agent-prefill" class="notice" role="status" hidden></p>
             <div class="actions">
               <button type="submit" class="primary" id="agent-send" data-icon="play">Send</button>
               <button type="button" id="agent-new">New conversation</button>
@@ -155,6 +187,7 @@
         <dt>Code Golf 2025 tasks and solutions</dt><dd>Apache-2.0 · SakanaAI/google-code-golf-2025. Includes ARC-AGI-1 data (Apache-2.0, F. Chollet) and ARC-GEN examples (Apache-2.0, Google).</dd>
         <dt>Grid-primitive semantics</dt><dd>MIT · michaelhodel/arc-dsl. Reimplemented for WSBench.</dd>
         <dt>ARC palette</dt><dd>Apache-2.0 · Google Code Golf 2025 utilities</dd>
+        <dt>Council tab</dt><dd>Council pattern after karpathy/llm-council (published without a licence; no code or prompt text copied).</dd>
       </dl></div>
     </section>
     <p id="global-error" class="notice" role="alert" hidden></p>

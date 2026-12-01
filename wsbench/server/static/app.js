@@ -94,7 +94,7 @@ const initialScript = [
 
 function navigate() {
   const id = location.hash.slice(1);
-  activeTab = ['editor','arc','assist','explore','agent','language'].includes(id) ? id : 'editor';
+  activeTab = ['editor','arc','assist','explore','council','agent','language'].includes(id) ? id : 'editor';
   document.querySelectorAll('.tab-page').forEach(page => { page.hidden = page.id !== activeTab; });
   document.querySelectorAll('.tabs a').forEach(link => {
     if (link.hash === '#' + activeTab) link.setAttribute('aria-current', 'page');
@@ -859,6 +859,8 @@ function drawExplore(task) {
   if (state?.stopped && !live) extra.append(el('p','meta','Stopped · ' + state.stopped));
   if (state?.report) extra.append(el('h3','','Report'), el('pre','raw report',state.report));
   if (state?.report_error) extra.append(notice('No report · ' + state.report_error));
+  if (state && !live) extra.append(button('Bring to Council', () => bringToCouncil(task)),
+    el('p','meta','Fills the Council tab\'s idea with this idea, the report and the measured rounds, for you to edit. Nothing starts by itself.'));
   if (extra.childElementCount) output.append(extra);
 }
 async function followExplore(id) {
@@ -907,6 +909,483 @@ $('explore-cancel').onclick = async () => {
   try { await request('/api/explore/' + exploreView.id + '/cancel', {}); } catch (error) { report(error); }
 };
 $('explore-output').replaceChildren(empty('Describe an idea to start a series of measured rounds.','spark'));
+// ---- Council: members propose on their own, review each other anonymously, a chairman decides, WSBench measures ---
+const councilView = {id: null, key: null, token: null, record: null, parts: null, measure: null, cancelling: false};
+let councilConfig = null;       // GET /api/council/config: defaults and limits
+let agentPrefill = null;        // the council whose brief was put into the Agent tab's message box
+// "Bring to Council" starts these two headings; the Fable warning looks for them in the idea.
+const exploreMarks = ['Report of an earlier exploration', 'Measured in an earlier exploration'];
+const councilStages = {propose: 'members propose', review: 'anonymous review', decide: 'the chairman decides', measure: 'measuring', conclude: 'the chairman concludes'};
+const councilProgress = {
+  propose: 'The members are writing their proposals, each on its own and in parallel.',
+  review: 'Full members review the other members\' statements anonymously; light members predict their own.',
+  decide: 'The chairman is choosing what to measure.',
+  measure: 'WSBench is measuring the candidate statements.',
+  conclude: 'The chairman is interpreting the measurement.'
+};
+function modelIds(text) { return text.split(',').map(id => id.trim()).filter(Boolean); }
+function shortModel(id) { return String(id).split('/').pop(); }
+function fableId() { return councilConfig?.fable || roleDefaults.translate; }
+function councilChoice() {
+  return {members: modelIds($('council-members').value), light: modelIds($('council-light').value), chairman: $('council-chairman').value.trim()};
+}
+// The server refuses a light member as chairman (and a Fable chairman who is not a member) unless allow_light_chair is set.
+function lightChair({members, light, chairman}) { return light.includes(chairman) || (chairman === fableId() && !members.includes(chairman)); }
+// Why a council would send Fable other models' output: by default Fable is a light member and never sees any.
+function fableReasons({members, light, chairman}, text) {
+  const fable = fableId(), reasons = [];
+  if (members.includes(fable) && !light.includes(fable)) reasons.push(fable + ' is a full member: it reviews the other members\' statements.');
+  if (chairman === fable) reasons.push(fable + ' chairs: it sees every candidate statement and the review numbers.');
+  if (members.includes(fable) && exploreMarks.some(mark => text.includes(mark))) reasons.push('The idea contains model-written text from Explore, and every member receives the idea, light members too.');
+  return reasons;
+}
+function councilFormChanged() {
+  const choice = councilChoice();
+  const reasons = fableReasons(choice, $('council-idea').value);
+  $('council-fable-warning').hidden = !reasons.length;
+  $('council-fable-why').textContent = reasons.join(' ');
+  $('council-light-chair').hidden = !lightChair(choice);
+  $('council-error').hidden = true;
+  if (!$('council-idea').value.trim()) $('council-prefill').hidden = true;
+}
+function councilError(message) {
+  $('council-error').hidden = false;
+  $('council-error').textContent = message;
+}
+function councilButtons(live) {
+  $('council-run').disabled = $('council-decide').disabled = live;
+  $('council-cancel').hidden = !live;
+  $('council-cancel').disabled = live && councilView.cancelling;
+}
+function councilStatusText(record) {
+  const cost = '$' + Number(record.cost_usd).toFixed(4) + (record.cost_estimated ? ' (partly estimated)' : '') + ' of $' + Number(record.budget_usd).toFixed(2);
+  if (record.status !== 'running') return record.status + (record.stopped && record.stopped !== 'cancelled' ? ' · stopped: ' + record.stopped : '') + ' · ' + cost;
+  const seconds = Math.max(0, Math.round(Date.now() / 1000 - record.created));
+  return (councilView.cancelling ? 'cancelling…' : 'running · ' + (councilStages[record.stage] || record.stage)) + ' · ' + seconds + ' s · ' + cost;
+}
+function dataTable(headers, rows) {
+  const {table, tbody} = makeTable(headers);
+  for (const cells of rows) {
+    const row = tbody.insertRow();
+    for (const value of cells) row.insertCell().append(value == null || value === '' ? '—' : value);
+  }
+  const wrap = el('div', 'table-wrap');
+  wrap.append(table);
+  return wrap;
+}
+function problemText(problem) {
+  return (problem.line != null ? 'line ' + problem.line + ':' + problem.col + ' · ' : '') + problem.code + ' · ' + problem.message;
+}
+function rawReply(title, reply, problems = []) {
+  const box = el('details');
+  box.append(el('summary', '', title), ...problems.map(problem => notice(problemText(problem))), el('pre', 'raw', reply?.text || reply?.error || 'No reply.'));
+  return box;
+}
+function download(url, name) {
+  const link = el('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+function councilStatements(record) {
+  const out = {};
+  for (const proposal of record.proposals || []) for (const statement of proposal.statements) out[statement.id] = statement;
+  return out;
+}
+function agreeText(stats) {
+  const checked = stats ? stats.agree + stats.disagree : 0;
+  return checked ? stats.agree + '/' + checked : '—';
+}
+function hardText(stats) {
+  const checked = stats.agree + stats.disagree, hard = checked - stats.trivial;
+  if (!checked) return '—';
+  return (hard ? (stats.agree - stats.trivial) + '/' + hard : 'none left') + (stats.trivial ? ' · ' + stats.trivial + ' trivial' : '');
+}
+function kindText(stats) { return stats ? agreeText(stats) + (stats.trivial ? ' (' + stats.trivial + ' trivial)' : '') : '—'; }
+function statusCounts(statuses) { return Object.entries(statuses || {}).map(([status, n]) => status + ' ' + n).join(' · '); }
+function compareText(diff) {
+  if (diff.same) return 'The rule would have selected the same statements with the same predictions.';
+  const parts = [];
+  if (diff.only_chair.length) parts.push('only the chairman chose ' + diff.only_chair.join(', '));
+  if (diff.only_rule.length) parts.push('only the rule would choose ' + diff.only_rule.join(', '));
+  if (diff.order_changed) parts.push('the order differs');
+  for (const change of diff.predictions_changed) parts.push(change.id + ' predicted ' + change.chair + ' by the chairman, ' + change.rule + ' by the rule');
+  return 'Compared with the rule: ' + parts.join('; ') + '.';
+}
+function councilHead(record) {
+  const asked = record.request || {}, labels = record.labels || {};
+  const members = Object.entries(labels).map(([label, id]) => label + ' ' + id + ((record.light || []).includes(label) ? ' (light)' : '')).join(' · ');
+  const chair = Object.keys(labels).find(label => labels[label] === asked.chairman);
+  const idea = el('details');
+  idea.append(el('summary', '', 'Idea'), el('pre', 'raw report', asked.text || ''));
+  return [el('p', 'meta', 'Council ' + record.council_id + ' · ' + new Date(record.created * 1000).toLocaleString() + ' · target ' + asked.model + (asked.execute === false ? ' · decide only' : '')),
+    el('p', '', 'Members: ' + members + '. Chairman: ' + asked.chairman + (chair ? ' (member ' + chair + ')' : '') + '. The models only ever see labels; the names are for you.'), idea];
+}
+function councilState(record) {
+  const asked = record.request || {}, nodes = [];
+  if (record.status === 'running') nodes.push(el('p', 'legend', councilView.cancelling
+    ? 'Cancelling: the council stops when the model calls in flight have returned, which can take several minutes; during the measurement it cancels the running script.'
+    : councilProgress[record.stage] || ''));
+  if (record.status === 'cancelled') nodes.push(el('p', 'meta', 'Cancelled. Everything the council did before is kept in the record.'));
+  if (record.stopped === 'budget') nodes.push(el('p', 'meta', 'Stopped · budget: the council skipped the paid stages that would probably have exceeded the budget; a free rule decides when the chairman could not. The first stage always runs.'));
+  if (record.stopped === 'no testable statement') nodes.push(el('p', 'meta', 'Stopped · no testable statement: no member proposed a statement that WSBench can measure. No further model was called.'));
+  if (record.error) nodes.push(notice(record.error.code + ' · ' + record.error.message + '. What the council saved before is shown below.'));
+  if (record.storage_error) nodes.push(notice('Not stored · ' + record.storage_error + '. The record is only in the server\'s memory: download it to keep it.'));
+  const reasons = fableReasons({members: asked.members || [], light: asked.light || [], chairman: asked.chairman}, asked.text || '');
+  if (reasons.length) nodes.push(notice($('fable-warning').textContent + ' ' + reasons.join(' ')));
+  nodes.push(el('p', 'cost', 'Cost · $' + Number(record.cost_usd).toFixed(4) + ' of $' + Number(record.budget_usd).toFixed(2)
+    + (record.cost_estimated ? ' · partly estimated from token counts, because a call reported no cost' : '')));
+  const id = record.council_id, actions = el('div', 'actions');
+  const prepare = button('Prepare agent message', () => prepareAgentMessage(id));
+  prepare.disabled = record.status === 'running';
+  actions.append(button('Download record (JSON)', () => download('/api/council/' + id, 'council-' + id + '.json')),
+    button('Download rows (JSON)', () => download('/api/council/' + id + '/rows', 'council-' + id + '-rows.json')), prepare);
+  nodes.push(actions, el('p', 'meta', 'Prepare agent message puts a brief of this council into the Agent tab\'s message box (statements, predictions, measured numbers and scores; no model prose) and opens that tab. Nothing is sent until you press Send there.'));
+  return nodes;
+}
+function councilProposals(record) {
+  const nodes = [el('p', 'meta', 'Each member translated the idea on its own with the Assist translator, with one repair turn when its WSL did not parse. Statements are printed canonically; identical statements are measured once.')];
+  for (const proposal of record.proposals) {
+    const calls = record.calls.filter(call => call.stage === 'propose' && call.label === proposal.label);
+    const provider = proposal.reply?.provider || calls.find(call => call.provider)?.provider || (record.provenance?.llm === 'mock' ? 'mock' : null);
+    const count = proposal.statements.length;
+    const head = [proposal.label, proposal.model, provider && 'via ' + provider, proposal.light && 'light', count + (count === 1 ? ' statement' : ' statements'),
+      proposal.repaired && 'repaired', '$' + calls.reduce((sum, call) => sum + call.cost_usd, 0).toFixed(4)].filter(Boolean);
+    const card = el('div');
+    card.append(el('h4', '', head.join(' · ')));
+    if (count) card.append(dataTable(['Id', 'Statement', 'Kind', 'Claim (its # claim: line)', 'Notes'], proposal.statements.map(s => [s.id, el('code', '', s.source), s.kind, s.claim,
+      [s.duplicate_of && 'same as ' + s.duplicate_of + ', measured once', s.random_draw && 'single random draw'].filter(Boolean).join('; ')])));
+    for (const problem of proposal.parse_errors) card.append(notice(problemText(problem)));
+    const raw = rawReply('Reply', proposal.reply);
+    raw.className = 'details-block';              // its rule also separates the cards
+    if (proposal.first_text) raw.append(el('h4', '', 'First reply, before the repair turn'), el('pre', 'raw', proposal.first_text));
+    card.append(raw);
+    nodes.push(card);
+  }
+  return nodes;
+}
+function councilReview(record) {
+  const tally = record.tally, statements = councilStatements(record);
+  const reviews = [...record.reviews].sort((a, b) => a.reviewer.localeCompare(b.reviewer));
+  const own = record.own_predictions.length > 0;
+  const nodes = [el('p', 'meta', 'Full members saw the other members\' canonical statements under their labels, each in its own shuffled order, with no names and no prose; nobody reviewed its own statements. Light members only predicted their own. Keep counts the votes to spend a measurement on a statement; a cell shows the reviewer\'s prediction and vote.')];
+  if (!reviews.length && !own) nodes.push(el('p', '', record.stopped === 'budget' ? 'No review: the budget stopped the paid stages before it.' : 'No review: no member had statements of other members to review.'));
+  const vote = (review, sid) => {
+    if (!review.shown_ids.includes(sid)) return '';
+    if (!review.ok) return 'missing';
+    const keep = review.keep[sid];
+    return [review.predictions[sid] || 'no prediction', keep === true ? 'keep' : keep === false ? 'drop' : null].filter(Boolean).join(' · ');
+  };
+  nodes.push(dataTable(['Id', 'Statement', 'Keep', ...reviews.map(review => review.reviewer + ' · ' + shortModel(review.model)), ...(own ? ['Own prediction'] : []), 'Majority'],
+    Object.entries(tally.statements).map(([sid, row]) => [sid, el('code', '', statements[sid]?.source ?? ''), row.reviews ? row.keep + '/' + row.reviews : '',
+      ...reviews.map(review => vote(review, sid)), ...(own ? [Object.entries(row.own).map(([label, p]) => label + ' ' + p).join(', ')] : []), row.majority])));
+  nodes.push(el('p', 'meta', 'Proposal scores (mean rank: 0 = always ranked last, 1 = always first): ' + tally.proposals.map(row => row.label + ' '
+    + (row.score == null ? 'not ranked' : row.score.toFixed(2) + ' (' + row.rankings + (row.rankings === 1 ? ' ranking)' : ' rankings)'))).join(' · ') + '.'));
+  for (const review of reviews) {
+    if (!review.ok) nodes.push(notice(review.reviewer + ' · ' + review.model + ' · ' + (review.parse_errors[0]?.message || 'no usable reply') + ' · counted as a missing review'));
+    const box = rawReply(review.reviewer + ' · ' + review.model + ' · ' + (review.ok ? (review.ranking ? 'ranked ' + review.ranking.join(' > ') : 'no valid ranking') : 'missing review')
+      + ' · shown ' + review.shown.join(', '), review.reply, review.parse_errors);
+    if (review.note) box.querySelector('summary').after(el('p', '', 'Note, for you only (never sent to another model): ' + review.note));
+    nodes.push(box);
+  }
+  for (const entry of record.own_predictions) {
+    if (!entry.ok) nodes.push(notice(entry.member + ' · ' + entry.model + ' · ' + (entry.parse_errors[0]?.message || 'no usable reply') + ' · its own predictions are missing'));
+    nodes.push(rawReply(entry.member + ' · ' + entry.model + ' · light: predicted its own statements ' + entry.shown_ids.join(', '), entry.reply, entry.parse_errors));
+  }
+  return nodes;
+}
+function councilDecision(record) {
+  const decision = record.decision, asked = record.request || {}, nodes = [];
+  nodes.push(el('p', '', decision.by === 'chairman' ? 'Decided by the chairman ' + (decision.chair_label ? decision.chair_label + ' · ' : '') + decision.model + '.'
+    : 'Decided by rule: ' + decision.why_rule + '.'));
+  if (decision.by === 'rule') nodes.push(el('p', 'meta', 'The rule keeps the candidates that at least half of their reviewers kept (or that nobody reviewed), orders them by keep ratio, proposal score and id, takes at most 8 and predicts the reviewers\' majority.'));
+  if (decision.text) nodes.push(el('h4', '', 'The chairman\'s decision (model-written; never sent to another model)'), el('p', 'report', decision.text));
+  if (decision.open) nodes.push(el('h4', '', 'Open question (the chairman\'s)'), el('p', 'report', decision.open));
+  if (decision.selected.length) nodes.push(dataTable(['Id', 'Statement', 'Prediction', 'Keep', 'Majority', 'Proposed by'], decision.selected.map(row =>
+    [row.id, el('code', '', row.source), row.predict, row.reviews ? row.keep + '/' + row.reviews : '', row.majority, row.authors.join(', ')])));
+  else nodes.push(el('p', '', (decision.by === 'chairman' ? 'The chairman selected nothing: a deliberate no-decision.' : 'The rule selected nothing.')
+    + (asked.execute !== false ? ' The pool is measured all the same.' : '')));
+  if (decision.skipped?.length) nodes.push(el('p', 'meta', 'Left out of the chairman\'s reply: ' + decision.skipped.map(entry => (entry.id ?? '?') + ' (' + entry.why + ')').join(', ') + '.'));
+  if (decision.chair_vs_rule) nodes.push(el('p', 'meta', compareText(decision.chair_vs_rule)));
+  if (decision.by_author) nodes.push(el('p', 'meta', 'Selected per proposing member: ' + Object.entries(decision.by_author).map(([label, n]) => label + ' ' + n.selected + ' of ' + n.candidates).join(' · ')
+    + (decision.chair_label ? '. The chairman is member ' + decision.chair_label + '.' : '.')));
+  if (record.seal) nodes.push(el('p', 'meta', 'Seal, written before the measurement (sha256 over the candidates, every prediction and the decision): ' + record.seal));
+  if (decision.selected.length) {
+    const script = ['model ' + asked.model, ...decision.selected.map(row => row.id + ': ' + row.source)].join('\n');
+    nodes.push(button('Open selection in editor', () => openInEditor(script)));
+  }
+  if (decision.reply) nodes.push(rawReply('The chairman\'s reply', decision.reply, decision.parse_errors));
+  return nodes;
+}
+function councilMeasure(record) {
+  const part = councilView.parts.measure, run = record.run, asked = record.request || {};
+  const cap = councilConfig?.max_measured || 16;
+  if (!run) {
+    const text = asked.execute === false ? 'Decide only: nothing was measured. Open the selection in the editor to measure it yourself.'
+      : record.decision && record.status !== 'running' ? 'Nothing was measured: the council ended (' + (record.stopped || record.status) + ') before the measurement.' : null;
+    councilPart('measure', text, () => [el('p', 'meta', text)], 'Measurement');
+    return;
+  }
+  part.node.hidden = false;
+  part.summary.textContent = 'Measurement · ' + run.measured.length + (run.measured.length === 1 ? ' statement' : ' statements') + ' · ' + run.status;
+  let view = councilView.measure;
+  if (!view) {
+    view = councilView.measure = {info: el('p', 'meta'), table: el('div'), notes: el('div'), script: el('details'), key: null};
+    view.pane = newPane('council', view.table, el('span'), true);
+    view.script.append(el('summary', '', 'Script'), el('pre', 'raw', run.script), button('Open in editor', () => openInEditor(run.script)));
+    part.body.replaceChildren(view.info, view.table, view.notes, view.script);
+    part.key = 'run';
+  }
+  const key = JSON.stringify(run);
+  if (key === view.key) return;
+  view.key = key;
+  view.pane.id = run.run_id;
+  view.info.textContent = 'Run ' + run.run_id + ' · ' + run.status + '. The whole deduplicated pool is measured, the selected statements first (at most ' + cap
+    + '). Predicted is the chairman\'s prediction for a selected statement, otherwise the reviewers\' majority.';
+  const previous = view.pane.verdicts.find(v => v.line === view.pane.selected);
+  drawVerdicts(view.pane, run.verdicts);
+  const selected = run.verdicts.find(v => v.line === view.pane.selected);
+  if (selected && (selected.status !== previous?.status || selected.measured !== previous?.measured)) showDetail(view.pane, selected);
+  const statements = councilStatements(record);
+  const drawn = run.measured.filter(sid => statements[sid]?.random_draw);
+  const notes = [];
+  if (drawn.length) notes.push(el('p', 'meta', 'Single random draw (orth, orth1, gl, randperm or uniform), so the numbers are indicative only: ' + drawn.join(', ') + '.'));
+  if (run.not_measured.length) notes.push(el('p', 'meta', 'Not measured, beyond the cap of ' + cap + ' statements: ' + run.not_measured.join(', ') + '.'));
+  view.notes.replaceChildren(...notes);
+}
+function councilScores(record) {
+  const scores = record.scores, labels = Object.keys(scores.members);
+  const nodes = [el('p', 'meta', 'Each prediction is compared with the measured class (exact, near or edit; pass or fail for solve). Agree counts the hits among the predictions that could be checked; '
+    + 'coverage is how many of the measured statements a predictor was asked about it predicted (unknown is not counted). A trivial hit is an edit prediction on an edit statement that measured edit. '
+    + 'Own: a light member\'s predictions of its own statements; others: of the other members\' statements. Selected: how many of a member\'s candidates the decision chose. One council measures few statements: read these numbers as anecdotes.')];
+  const rows = labels.map(label => {
+    const m = scores.members[label];
+    return [label + (m.light ? ' (light)' : ''), m.model, agreeText(m), hardText(m), m.n_asked ? m.n_predicted + '/' + m.n_asked : '', agreeText(m.own), agreeText(m.others),
+      m.selected + ' of ' + m.candidates, statusCounts(m.statuses)];
+  });
+  if (scores.chairman) rows.push(['Chairman' + (scores.chairman.label ? ' (' + scores.chairman.label + ')' : ''), scores.chairman.model, agreeText(scores.chairman), hardText(scores.chairman),
+    scores.chairman.n_asked ? scores.chairman.n_predicted + '/' + scores.chairman.n_asked : '', '', '', '', '']);
+  rows.push(['Reviewer majority', '', agreeText(scores.majority), hardText(scores.majority), scores.majority.n_asked ? scores.majority.n_predicted + '/' + scores.majority.n_asked : '', '', '', '', '']);
+  nodes.push(dataTable(['Predictor', 'Model', 'Agree', 'Without trivial hits', 'Coverage', 'Own', 'Others', 'Selected', 'Statuses of its candidates'], rows));
+  const kinds = Object.keys(scores.by_kind);
+  if (kinds.length) nodes.push(el('h4', '', 'By statement kind'), dataTable(['Kind', 'Measured', 'Statuses', ...labels, ...(scores.chairman ? ['Chairman'] : []), 'Majority'],
+    kinds.map(kind => [kind, scores.by_kind[kind].measured, statusCounts(scores.by_kind[kind].statuses), ...labels.map(label => kindText(scores.members[label].by_kind[kind])),
+      ...(scores.chairman ? [kindText(scores.chairman.by_kind[kind])] : []), kindText(scores.majority.by_kind[kind])])));
+  for (const entry of scores.substituted) nodes.push(notice(entry.member + ' · ' + entry.model + ': the ' + entry.stage + ' answer came from the fallback model ' + entry.served_by + ', so it is not scored for this member.'));
+  return nodes;
+}
+function councilConclusion(record) {
+  const conclusion = record.conclusion, nodes = [];
+  if (conclusion.text) nodes.push(el('h4', '', 'Interpretation by the chairman ' + conclusion.model + ' (model-written; it cannot change a status)'), el('pre', 'raw report', conclusion.text));
+  else if (conclusion.skipped) nodes.push(el('p', 'meta', 'No interpretation: ' + conclusion.skipped + '.'));
+  if (conclusion.error) nodes.push(notice('No interpretation · ' + conclusion.error));
+  nodes.push(el('h4', '', 'Table built by code'), el('pre', 'raw', conclusion.table_text));
+  return nodes;
+}
+function councilCalls(record) {
+  const p = record.provenance || {};
+  return [dataTable(['Stage', 'Member', 'Model', 'Provider', 'Served by', 'OK', 'Cost', 'Tokens in / out', 'Time', 'Error or finish'], record.calls.map(call => [call.stage, call.label, call.model,
+    call.provider, call.served_by, call.ok ? 'yes' : 'no', '$' + call.cost_usd.toFixed(4) + (call.cost_estimated ? ' (estimated)' : ''), call.prompt_tokens + ' / ' + call.completion_tokens,
+    call.seconds + ' s', call.error || call.finish_reason])),
+    el('p', 'meta', 'Schema ' + record.schema + ' · wsbench ' + p.wsbench + ' · LLM ' + p.llm + ' · git ' + (p.git_commit ? p.git_commit.slice(0, 12) : 'unknown') + ' · torch '
+      + (p.torch_version || '—') + ' · language card sha256 ' + String(p.card_sha256).slice(0, 12) + '…')];
+}
+const councilSections = [['head', null], ['state', null], ['proposals', 'Proposals'], ['review', 'Anonymous review'], ['decision', 'Decision'],
+  ['measure', 'Measurement'], ['scores', 'Prediction scores'], ['conclusion', 'Conclusion'], ['calls', 'Model calls and provenance']];
+function councilParts() {
+  const root = el('div', 'assist-detail'), parts = {};
+  root.style.overflowWrap = 'break-word';       // ids and the seal are long unbroken words
+  for (const [name, title] of councilSections) {
+    const part = parts[name] = {key: null};
+    if (title) {
+      part.node = el('details', 'details-block');
+      part.node.open = name !== 'calls';
+      part.summary = el('summary', '', title);
+      part.body = el('div');
+      part.node.append(part.summary, part.body);
+    } else part.node = part.body = el('div');
+    part.node.hidden = true;
+    root.append(part.node);
+  }
+  $('council-output').replaceChildren(root);
+  return parts;
+}
+// Draw one section again only when its part of the record changed: open details, the scroll position and the selected
+// verdict survive the polling.
+function councilPart(name, key, build, title) {
+  const part = councilView.parts[name];
+  part.node.hidden = key == null;
+  if (key == null || key === part.key) return;
+  part.key = key;
+  if (part.summary) part.summary.textContent = title;
+  part.body.replaceChildren(...build());
+}
+function drawCouncil(record) {
+  const live = record.status === 'running';
+  if (!live) councilView.cancelling = false;
+  councilView.record = record;
+  councilButtons(live);
+  $('council-status').textContent = councilStatusText(record);
+  const key = [record.revision, record.status, record.storage_error, councilView.cancelling].join('|');
+  if (key === councilView.key) return;
+  councilView.key = key;
+  const json = value => JSON.stringify(value);
+  const candidates = Object.keys(record.tally?.statements || {}).length;
+  const proposed = record.proposals.reduce((n, proposal) => n + proposal.statements.length, 0);
+  councilPart('head', json([record.council_id, record.request, record.labels, record.light]), () => councilHead(record));
+  councilPart('state', json([record.status, record.stage, record.stopped, record.error, record.storage_error, record.cost_usd, record.cost_estimated, councilView.cancelling]),
+    () => councilState(record));
+  councilPart('proposals', record.proposals.length ? json([record.proposals, record.calls.filter(call => call.stage === 'propose')]) : null, () => councilProposals(record),
+    'Proposals · ' + record.proposals.length + ' members · ' + proposed + (proposed === 1 ? ' statement' : ' statements'));
+  councilPart('review', record.tally ? json([record.reviews, record.own_predictions, record.tally]) : null, () => councilReview(record),
+    'Anonymous review · ' + candidates + (candidates === 1 ? ' candidate' : ' candidates') + ' · ' + record.reviews.length + (record.reviews.length === 1 ? ' review' : ' reviews'));
+  councilPart('decision', record.decision ? json([record.decision, record.seal, record.request]) : null, () => councilDecision(record),
+    'Decision · by ' + (record.decision?.by === 'chairman' ? 'the chairman' : 'rule') + ' · ' + (record.decision?.selected.length ?? 0) + ' selected');
+  councilMeasure(record);
+  councilPart('scores', record.scores ? json(record.scores) : null, () => councilScores(record), 'Prediction scores');
+  councilPart('conclusion', record.conclusion ? json(record.conclusion) : null, () => councilConclusion(record), 'Conclusion');
+  const spent = record.calls.reduce((sum, call) => sum + call.cost_usd, 0);
+  councilPart('calls', record.calls.length ? json([record.calls, record.provenance]) : null, () => councilCalls(record),
+    'Model calls and provenance · ' + record.calls.length + ' calls · $' + spent.toFixed(4));
+}
+async function followCouncil(id) {
+  const token = councilView.token = {};
+  clearPane('council');
+  Object.assign(councilView, {id, key: null, record: null, measure: null, cancelling: false, parts: councilParts()});
+  let failures = 0;
+  for (;;) {
+    let record;
+    try { record = await request('/api/council/' + encodeURIComponent(id)); failures = 0; }
+    catch (error) {
+      if (councilView.token !== token) return;
+      if (++failures > 30 || /E_NOT_FOUND/.test(error.message)) {
+        $('council-output').append(notice(error.message)); $('council-status').textContent = 'Error'; councilButtons(false); return;
+      }
+      $('council-status').textContent = 'Connection lost, retrying…';
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      continue;
+    }
+    if (councilView.token !== token) return;
+    drawCouncil(record);
+    if (record.status !== 'running') return;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+async function startCouncil(event) {
+  event.preventDefault();
+  const choice = councilChoice();
+  const body = {text: $('council-idea').value, model: $('council-target').value, ...choice, budget_usd: Number($('council-budget').value),
+                execute: event.submitter?.id !== 'council-decide'};
+  if (lightChair(choice)) {
+    if (!$('council-allow-light-chair').checked) { councilError('The chairman ' + choice.chairman + ' is a light member: tick “Let this light member chair” or choose another chairman.'); return; }
+    body.allow_light_chair = true;
+  }
+  $('council-error').hidden = true;
+  $('council-run').disabled = $('council-decide').disabled = true;
+  $('council-status').textContent = 'Starting…';
+  let started;
+  try { started = await request('/api/council/start', body); }
+  catch (error) {
+    councilError(error.message);
+    $('council-status').textContent = councilView.record ? councilStatusText(councilView.record) : '';
+    councilButtons(councilView.record?.status === 'running');
+    return;
+  }
+  $('council-prefill').hidden = true;
+  await followCouncil(started.council_id);
+}
+async function prepareAgentMessage(id) {
+  let brief;
+  try { brief = await request('/api/council/' + encodeURIComponent(id) + '/brief'); } catch (error) { report(error); return; }
+  $('agent-text').value = brief.text;
+  agentPrefill = id;
+  updateAgentPrefill();
+  location.hash = 'agent';
+  navigate();
+  $('agent-text').focus();
+}
+// sendAgent continues the open conversation when there is one, so the note says which way Send goes.
+function agentSendTarget() {
+  if (!agentView.id) return 'Send starts a new agent conversation with the budget below.';
+  if (agentView.canContinue) return 'Send continues the open agent conversation; press New conversation first to start a separate one.';
+  if (agentView.status === 'running') return 'The open agent conversation is still working; when it is done, Send continues it. Press New conversation first to start a separate one.';
+  return 'The last agent conversation cannot be continued: press New conversation, then Send.';
+}
+function updateAgentPrefill() {
+  $('agent-prefill').hidden = !agentPrefill;
+  if (agentPrefill) $('agent-prefill').textContent = 'The message below is the brief of council ' + agentPrefill + '. Nothing has been sent. ' + agentSendTarget();
+}
+function exploreDigestLine(v) {
+  const m = v.metrics || {}, parts = [v.status + (v.measured ? ' ' + v.measured : '')];
+  if (m.dloss != null) parts.push('dloss ' + numberText(m.dloss, true));
+  if (m.rel != null) parts.push('rel ' + numberText(m.rel));
+  if (m.control?.ratio != null) parts.push('control ratio ' + numberText(m.control.ratio));
+  if (m.total != null) parts.push('passed ' + m.passed + '/' + m.total);
+  if (v.error) parts.push(v.error.code);
+  return '- ' + v.source + ' | ' + parts.join(', ');
+}
+// The researcher's hand-off from Explore: the idea, the report and the measured rounds, to edit before convening.
+function bringToCouncil(task) {
+  const state = task.state || {};
+  const rounds = (state.rounds || []).filter(round => round.verdicts?.length);
+  const parts = [(state.idea ?? task.request?.text ?? '').trim()];
+  if (state.report) parts.push(exploreMarks[0] + ' (written by a model):\n' + state.report.trim());
+  if (rounds.length) parts.push(exploreMarks[1] + ' on ' + state.model + ' (statement | status and measured class, numbers):\n'
+    + rounds.map(round => 'Round ' + round.n + ': ' + round.question + '\n' + round.verdicts.map(exploreDigestLine).join('\n')).join('\n'));
+  const limit = councilConfig?.max_text || 32000;
+  let text = parts.filter(Boolean).join('\n\n');
+  if (text.length > limit) text = text.slice(0, limit - 60) + '\n[shortened to the council limit of ' + limit + ' characters]';
+  $('council-idea').value = text;
+  if ([...$('council-target').options].some(o => o.value === state.model)) $('council-target').value = state.model;
+  location.hash = 'council';
+  navigate();
+  councilFormChanged();
+  $('council-prefill').hidden = false;
+  $('council-prefill').textContent = 'Filled from Explore run ' + task.explore_id + ': the idea' + (state.report ? ', the report' : '') + ' and ' + rounds.length
+    + (rounds.length === 1 ? ' measured round' : ' measured rounds') + '. Edit it as you like; nothing starts until you convene.';
+  $('council-idea').focus();
+}
+async function resumeCouncil() {
+  let latest;
+  try { latest = (await request('/api/council/latest')).council; } catch { return; }
+  if (!latest || councilView.token) return;
+  const asked = latest.request || {};
+  if (!$('council-idea').value) {
+    $('council-idea').value = asked.text || '';
+    if ([...$('council-target').options].some(o => o.value === asked.model)) $('council-target').value = asked.model;
+    if (asked.members) $('council-members').value = asked.members.join(', ');
+    if (asked.light) $('council-light').value = asked.light.join(', ');
+    if (asked.chairman) $('council-chairman').value = asked.chairman;
+    if (asked.budget_usd) $('council-budget').value = asked.budget_usd;
+    $('council-allow-light-chair').checked = Boolean(asked.allow_light_chair);
+    councilFormChanged();
+  }
+  await followCouncil(latest.council_id);
+}
+async function setupCouncil() {
+  try { councilConfig = await request('/api/council/config'); } catch { councilConfig = null; }
+  const defaults = councilConfig || {members: Object.values(roleDefaults), light: [roleDefaults.translate], chairman: roleDefaults.critic, budget_usd: 1};
+  $('council-members').value = defaults.members.join(', ');
+  $('council-light').value = defaults.light.join(', ');
+  $('council-chairman').value = defaults.chairman;
+  $('council-budget').value = defaults.budget_usd;
+  if (councilConfig) $('council-budget').max = councilConfig.max_budget_usd;
+  councilFormChanged();
+  await resumeCouncil();
+}
+$('council-form').onsubmit = startCouncil;
+for (const id of ['council-idea', 'council-members', 'council-light', 'council-chairman']) $(id).addEventListener('input', councilFormChanged);
+$('council-cancel').onclick = async () => {
+  if (!councilView.id) return;
+  councilView.cancelling = true;
+  $('council-cancel').disabled = true;
+  $('council-status').textContent = 'cancelling…';
+  try { await request('/api/council/' + encodeURIComponent(councilView.id) + '/cancel', {}); }
+  catch (error) { councilView.cancelling = false; $('council-cancel').disabled = false; report(error); }
+};
+$('council-output').replaceChildren(empty('Describe an idea to convene a council of models.','spark'));
 // ---- Agent: a Claude Managed Agent that uses WSBench as its tools ---------------------------------------------------
 const agentView = {id: null, revision: -1, nodes: [], token: null, status: null};
 function agentItem(item, index) {
@@ -943,6 +1422,7 @@ function drawAgent(record) {
   const live = record.status === 'running';
   agentView.status = record.status;
   agentView.canContinue = record.status === 'idle' || (record.status === 'error' && Boolean(record.session_id));
+  updateAgentPrefill();
   $('agent-send').disabled = live || (agentView.id && !agentView.canContinue);
   $('agent-stop').hidden = !live;
   record.items.forEach(agentItem);
@@ -999,6 +1479,8 @@ async function sendAgent(event) {
       followAgent(agent_conv_id);
     }
     $('agent-text').value = '';
+    agentPrefill = null;
+    updateAgentPrefill();
   } catch (error) { report(error); $('agent-send').disabled = false; }
 }
 async function resumeAgent() {
@@ -1011,7 +1493,11 @@ $('agent-new').onclick = () => {
   agentView.token = {}; agentView.id = null; agentView.status = null; agentView.canContinue = false; agentView.nodes = [];
   $('agent-output').replaceChildren(empty('Describe an idea to start a conversation with the agent.','spark'));
   $('agent-status').textContent = ''; $('agent-send').disabled = false; $('agent-stop').hidden = true;
+  updateAgentPrefill();
 };
+$('agent-text').addEventListener('input', () => {
+  if (agentPrefill && !$('agent-text').value.trim()) { agentPrefill = null; updateAgentPrefill(); }
+});
 $('agent-stop').onclick = async () => {
   if (!agentView.id) return;
   try { await request('/api/agent/' + agentView.id + '/interrupt', {}); } catch (error) { report(error); }
@@ -1026,6 +1512,7 @@ async function restoreRuns() {
 restoreRuns();
 resumeAssist();
 resumeExplore();
+setupCouncil();
 resumeAgent();
 request('/api/health').then(health => { showHealth(health); $('agent-nokey').hidden = Boolean(health.agent); }).catch(error=>{$('health').textContent=error.message;});
 request('/api/language').then(setupLanguage).catch(report);
