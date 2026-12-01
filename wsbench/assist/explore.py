@@ -82,6 +82,12 @@ def _history_text(idea, rounds, answers):
     return "\n\n".join(parts)
 
 
+def council_draft(state):
+    history = _history_text(state["idea"], state["rounds"], state["answers"])
+    return ("Which conclusions do these measurements support, and what should we test next?\n\n"
+            f"Target model: {state['model']}\n\n{history}\n\nExplore report:\n{state['report']}")
+
+
 def _plan(text):
     block = _block(text, "json")
     if block is None:

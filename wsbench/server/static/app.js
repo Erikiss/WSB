@@ -94,7 +94,7 @@ const initialScript = [
 
 function navigate() {
   const id = location.hash.slice(1);
-  activeTab = ['editor','arc','assist','explore','agent','language'].includes(id) ? id : 'editor';
+  activeTab = ['editor','arc','assist','explore','council','agent','language'].includes(id) ? id : 'editor';
   document.querySelectorAll('.tab-page').forEach(page => { page.hidden = page.id !== activeTab; });
   document.querySelectorAll('.tabs a').forEach(link => {
     if (link.hash === '#' + activeTab) link.setAttribute('aria-current', 'page');
@@ -857,7 +857,12 @@ function drawExplore(task) {
   }
   if (task.status === 'error') extra.append(notice(task.error.code + ' · ' + task.error.message));
   if (state?.stopped && !live) extra.append(el('p','meta','Stopped · ' + state.stopped));
-  if (state?.report) extra.append(el('h3','','Report'), el('pre','raw report',state.report));
+  if (state?.report) {
+    extra.append(el('h3','','Report'), el('pre','raw report',state.report));
+    if (task.status === 'done') {
+      extra.append(button('Review in Council', () => openCouncilDraft(task.explore_id)));
+    }
+  }
   if (state?.report_error) extra.append(notice('No report · ' + state.report_error));
   if (extra.childElementCount) output.append(extra);
 }
@@ -907,6 +912,139 @@ $('explore-cancel').onclick = async () => {
   try { await request('/api/explore/' + exploreView.id + '/cancel', {}); } catch (error) { report(error); }
 };
 $('explore-output').replaceChildren(empty('Describe an idea to start a series of measured rounds.','spark'));
+
+const councilView = {mode: null, busy: false, submitted: false};
+const councilText = $('council-text');
+
+function setCouncilBusy(busy) {
+  councilView.busy = busy;
+  $('council-run').disabled = busy || councilView.mode === 'unconfigured';
+}
+function setCouncilMode(mode) {
+  councilView.mode = mode;
+  $('council-mode').textContent = {
+    service: 'The Council sends your question to its member models for answers, peer rankings and a final synthesis.',
+    mock: 'Offline demo · The Council returns a sample decision.',
+    unconfigured: 'Set WSB_COUNCIL_URL on the WSBench server to connect your LLM Council backend.'
+  }[mode] || '';
+  setCouncilBusy(councilView.busy);
+}
+function validateCouncilText() {
+  const text = councilText.value.trim();
+  const limit = councilText.maxLength;
+  const tooLong = text.length > limit;
+  councilText.setCustomValidity(tooLong ? 'Shorten the question to ' + limit.toLocaleString() + ' characters before submitting.' :
+    text ? '' : 'Enter a question for the Council.');
+  return councilText.reportValidity();
+}
+async function openCouncilDraft(exploreId) {
+  try {
+    const {text} = await request('/api/explore/' + encodeURIComponent(exploreId) + '/council-draft');
+    if (councilText.value.trim() && councilText.value !== text &&
+        !window.confirm('Replace the current Council question with this Explore report and its measurements?')) return;
+    councilText.value = text;
+    councilText.setCustomValidity('');
+    location.hash = 'council';
+    navigate();
+    councilText.focus();
+    if (text.length > councilText.maxLength) validateCouncilText();
+  } catch (error) { report(error); }
+}
+function drawCouncil(record) {
+  const output = $('council-output');
+  const suffix = record.mode === 'mock' ? ' · Offline demo' : '';
+  $('council-status').textContent = (record.status === 'error' ? 'Error' : 'Complete') + suffix;
+  if (!record.result) {
+    output.replaceChildren(notice(record.error.message));
+    return;
+  }
+  const {stage1, stage2, stage3, metadata} = record.result;
+  const body = el('div', 'assist-detail');
+  if (record.error) body.append(notice(record.error.message + ' Download the available result below.'));
+  if (!stage2.length) body.append(notice('The chair produced this decision without peer rankings.'));
+  const download = el('a', '', 'Download decision and deliberation (JSON)');
+  download.href = '/api/council/' + encodeURIComponent(record.council_id);
+  download.download = 'council-' + record.council_id + '.json';
+  body.append(el('p', 'meta', 'Chair · ' + stage3.model), el('p', 'council-decision', stage3.response), download);
+
+  const question = el('details', 'details-block');
+  question.append(el('summary', '', 'Submitted question'), el('pre', 'raw', record.text));
+  const responses = el('details', 'details-block');
+  responses.append(el('summary', '', 'Member responses (' + stage1.length + ')'));
+  const labels = Object.entries(metadata.label_to_model || {});
+  for (const member of stage1) {
+    const label = labels.find(([,model]) => model === member.model)?.[0];
+    responses.append(el('h4', '', label ? label + ' · ' + member.model : member.model), el('pre', 'raw', member.response));
+  }
+  const reviews = el('details', 'details-block');
+  reviews.append(el('summary', '', 'Peer rankings (' + stage2.length + ')'));
+  const aggregate = Array.isArray(metadata.aggregate_rankings) ? metadata.aggregate_rankings.filter(item => item?.model) : [];
+  if (aggregate.length) {
+    const {table, tbody} = makeTable(['Model', 'Average rank', 'Rankings']);
+    for (const item of aggregate) {
+      const row = tbody.insertRow();
+      for (const value of [item.model, item.average_rank, item.rankings_count]) row.insertCell().textContent = value;
+    }
+    const wrap = el('div', 'table-wrap');
+    wrap.append(table);
+    reviews.append(wrap);
+  }
+  for (const peer of stage2) {
+    reviews.append(el('h4', '', peer.model), el('pre', 'raw', peer.ranking));
+  }
+  body.append(question, responses, reviews);
+  output.replaceChildren(body);
+}
+function councilError(error) {
+  $('council-output').replaceChildren(notice(error.message));
+  $('council-status').textContent = 'Error';
+}
+async function followCouncil(id) {
+  setCouncilBusy(true);
+  let failures = 0;
+  try {
+    for (;;) {
+      let record;
+      try {
+        record = await request('/api/council/' + encodeURIComponent(id));
+        failures = 0;
+      } catch (error) {
+        if (++failures > 30 || /E_NOT_FOUND/.test(error.message)) throw error;
+        $('council-status').textContent = 'Connection lost, retrying…';
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        continue;
+      }
+      if (record.status !== 'running') { drawCouncil(record); return; }
+      $('council-status').textContent = 'Deliberating…';
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  } catch (error) { councilError(error); }
+  finally { setCouncilBusy(false); }
+}
+async function startCouncil(event) {
+  event.preventDefault();
+  if ($('council-run').disabled || !validateCouncilText()) return;
+  councilView.submitted = true;
+  setCouncilBusy(true);
+  $('council-status').textContent = 'Starting…';
+  $('council-output').replaceChildren();
+  try {
+    const {council_id} = await request('/api/council/start', {text: councilText.value.trim()});
+    await followCouncil(council_id);
+  } catch (error) { councilError(error); setCouncilBusy(false); }
+}
+async function resumeCouncil() {
+  let latest;
+  try { latest = (await request('/api/council/latest')).council; } catch { return; }
+  if (!latest || councilView.submitted) return;
+  if (!councilText.value) councilText.value = latest.text;
+  if (latest.status === 'running') await followCouncil(latest.council_id);
+  else drawCouncil(latest);
+}
+councilText.oninput = () => councilText.setCustomValidity('');
+$('council-form').onsubmit = startCouncil;
+$('council-output').replaceChildren(empty('Ask the Council a question to see its decision.', 'spark'));
+
 // ---- Agent: a Claude Managed Agent that uses WSBench as its tools ---------------------------------------------------
 const agentView = {id: null, revision: -1, nodes: [], token: null, status: null};
 function agentItem(item, index) {
@@ -1026,6 +1164,11 @@ async function restoreRuns() {
 restoreRuns();
 resumeAssist();
 resumeExplore();
+resumeCouncil();
 resumeAgent();
-request('/api/health').then(health => { showHealth(health); $('agent-nokey').hidden = Boolean(health.agent); }).catch(error=>{$('health').textContent=error.message;});
+request('/api/health').then(health => {
+  showHealth(health);
+  setCouncilMode(health.council);
+  $('agent-nokey').hidden = Boolean(health.agent);
+}).catch(error=>{$('health').textContent=error.message;});
 request('/api/language').then(setupLanguage).catch(report);

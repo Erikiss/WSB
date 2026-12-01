@@ -15,6 +15,9 @@ from wsbench.arc.render import tensor_view
 from wsbench.assist.pipeline import AssistRequestError, assist
 from wsbench.agent.sessions import AgentError, sessions as agent_sessions
 from wsbench.agent.sessions import available as agent_sessions_available
+from wsbench.assist import council
+from wsbench.assist.council_tasks import CouncilRequestError, tasks as council_tasks
+from wsbench.assist.explore import council_draft
 from wsbench.assist.explore_tasks import tasks as explore_tasks
 from wsbench.assist.tasks import tasks as assist_tasks
 from wsbench.exec.jobs import JobError, jobs
@@ -41,6 +44,7 @@ def error(status, code, message):
 
 
 @app.exception_handler(AgentError)
+@app.exception_handler(CouncilRequestError)
 @app.exception_handler(JobError)
 @app.exception_handler(ArcError)
 @app.exception_handler(AssistRequestError)
@@ -65,7 +69,7 @@ def health():
     if llm == "no-key" and anthropic_api.available():
         llm = "live"
     return {"ok": True, "version": __version__, "llm": llm, "anthropic": anthropic_api.available(),
-            "agent": agent_sessions_available(),
+            "agent": agent_sessions_available(), "council": council.mode(),
             "models_local": {"pythia-14m": pythia_local()}, "arc_local": arc_local()}
 
 
@@ -194,11 +198,44 @@ def explore_answer(explore_id: str, payload: Answer):
     return {"ok": True}
 
 
+@app.get("/api/explore/{explore_id}/council-draft")
+def explore_council_draft(explore_id: str):
+    record = explore_tasks.get(explore_id)
+    if record is None:
+        return error(404, "E_NOT_FOUND", "unknown explore request")
+    state = record.get("state") or {}
+    if record["status"] != "done" or not state.get("report"):
+        return error(409, "E_BAD_REQUEST", "this explore request has no completed report")
+    return {"text": council_draft(state)}
+
+
 @app.post("/api/explore/{explore_id}/cancel")
 def explore_cancel(explore_id: str):
     if not explore_tasks.cancel(explore_id):
         return error(404, "E_NOT_FOUND", "unknown explore request")
     return {"ok": True}
+
+
+class CouncilStart(BaseModel):
+    text: str
+
+
+@app.post("/api/council/start")
+def council_start(payload: CouncilStart):
+    return {"council_id": council_tasks.start(payload.text)}
+
+
+@app.get("/api/council/latest")
+def council_latest():
+    return {"council": council_tasks.latest()}
+
+
+@app.get("/api/council/{council_id}")
+def council_status(council_id: str):
+    record = council_tasks.get(council_id)
+    if record is None:
+        return error(404, "E_NOT_FOUND", "unknown Council request")
+    return record
 
 
 class AgentStart(BaseModel):

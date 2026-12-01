@@ -52,6 +52,36 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
 - Endpoints: `POST /api/explore/start`, `GET /api/explore/{id}`, `GET /api/explore/latest`, `POST /api/explore/{id}/answer`, `POST /api/explore/{id}/cancel`. State is stored in `WSB_HOME/explore_history/` (the 20 newest are kept) and restored after a reload. A loop that was running when the server stopped is reported as interrupted and does not resume.
 - Live check on pythia-14m (two rounds, a German idea about interchangeable middle layers): 22 statements measured in 94 s for $0.35; the planner model accepted the measured results as input both times.
 
+## LLM Council
+
+Open the **Council** tab to submit a research question. You can also bring a completed Explore report into the tab, edit the question and then submit it. The Council collects independent answers, asks the members to rank the anonymized answers, and gives both stages to its chair for a final decision. WSBench shows the decision and lets you download the full deliberation as JSON.
+
+A question you can try comes from the linked J-Lens study. “In grid-world reasoning traces, J-Lens loudness is the log probability mass assigned to direction tokens at an activation. How should we compare direction-probe accuracy on positions selected by J-Lens, Logit-Lens and random sampling? Specify a held-out test and a control for token position.” [J-Lens experiment](https://github.com/Erikiss/Model-Internals-Speak-Volumes-J-Lens-Loudness-Predicts-Decodability)
+
+WSBench calls the HTTP API of [Erikiss/llm-council](https://github.com/Erikiss/llm-council). To use it locally, start the Council backend in a separate terminal with `uv` installed and `OPENROUTER_API_KEY` set in that terminal or the Council checkout's `.env` file.
+
+```sh
+git clone https://github.com/Erikiss/llm-council.git
+cd llm-council
+uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8010
+```
+
+In the WSBench terminal, point the workbench at that service and start it.
+
+```sh
+WSB_COUNCIL_URL=http://127.0.0.1:8010 wsbench serve
+```
+
+An existing Council backend also works. Set `WSB_COUNCIL_URL` to its base URL. Council membership, the chair model and OpenRouter billing are configured in the Council backend. The Claude Managed Agent is available separately in the **Agent** tab. For an offline demonstration, start WSBench with `WSB_LLM=mock wsbench serve`.
+
+### Reading a decision
+
+1. Send `POST /api/council/start` with `{"text":"Which hypothesis should we test next, and why?"}`. The response contains a `council_id`.
+2. Read `GET /api/council/{council_id}` until `status` is `done` or `error`. A successful record contains the chair's decision in `result.stage3.response` and the chair's model ID in `result.stage3.model`.
+3. Use the same URL or the tab's JSON download for the full record. It contains the submitted text, the original model replies (`result.stage1`), peer reviews (`result.stage2`), anonymous label mapping and aggregate rankings (`result.metadata`). The IDs identify the WSBench record (`council_id`) and the upstream conversation (`conversation_id`).
+
+WSBench keeps the records under `WSB_HOME/council_history/`. `GET /api/council/latest` returns the most recently started request. An interrupted request retains its ID and reports an error on restart. Submitting a new question starts a new deliberation.
+
 ## Model providers
 
 - With `ANTHROPIC_API_KEY` set, every model ID that starts with `anthropic/` is called through the Anthropic API with the official `anthropic` package: the Explore planner and report, and the Assist translator. The ID is mapped to the Anthropic form (`anthropic/claude-fable-5.2` → `claude-fable-5-2`). All other models, and Claude models when the key is missing, go through OpenRouter.

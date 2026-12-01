@@ -22,10 +22,8 @@
       <a href="#editor" data-icon="code">Editor</a>
       <a href="#arc" data-icon="grid">ARC / Code Golf</a>
       <a href="#assist" data-icon="spark">Assist</a>
-
       <a href="#explore" data-icon="spark">Explore</a>
-
-
+      <a href="#council" data-icon="spark">Council</a>
       <a href="#agent" data-icon="spark">Agent</a>
       <a href="#language" data-icon="book">Language</a>
     </nav>
@@ -122,6 +120,23 @@
           </div>
         </form>
         <div class="panel"><div class="panel-heading"><h2>Rounds</h2><span class="meta" id="explore-status" aria-live="polite"></span></div><div id="explore-output"></div></div>
+      </div>
+    </section>
+    <section id="council" class="tab-page" hidden>
+      <div class="page-heading"><h1>LLM Council</h1></div>
+      <div class="assist-layout">
+        <form id="council-form" class="panel">
+          <div class="panel-heading"><h2><label for="council-text">Question for the Council</label></h2></div>
+          <div class="form-body">
+            <textarea id="council-text" required maxlength="32000" rows="8" placeholder="Ask a research question or paste findings for review."></textarea>
+            <p class="meta" id="council-mode" aria-live="polite"></p>
+            <div class="actions"><button type="submit" class="primary" id="council-run" data-icon="play">Convene Council</button></div>
+          </div>
+        </form>
+        <div class="panel">
+          <div class="panel-heading"><h2>Council decision</h2><span class="meta" id="council-status" aria-live="polite"></span></div>
+          <div id="council-output"></div>
+        </div>
       </div>
     </section>
     <section id="agent" class="tab-page" hidden>

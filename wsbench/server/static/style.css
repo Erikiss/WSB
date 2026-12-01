@@ -46,7 +46,7 @@ h4, figcaption { font-size: 12px; font-weight: 650; }
 .health-item b { color: var(--ink); font-weight: 550; }
 .dot { display: inline-block; width: 6px; height: 6px; border-radius: 100%; background: #8e98aa; }
 .dot.on { background: #278563; }
-.tabs { gap: 21px; }
+.tabs { flex-wrap: wrap; gap: 0 21px; }
 .tabs a { text-decoration: none; color: #596678; gap: 8px; font-weight: 600; font-size: 13px; padding: 11px 1px 12px; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs a:hover, .tabs a[aria-current="page"] { color: var(--blue); }
 .tabs a[aria-current="page"] { border-color: var(--blue); }
@@ -180,7 +180,7 @@ pre.raw, .language-card { white-space: pre-wrap; overflow-wrap: anywhere; font: 
   .mast-inner { align-items: start; flex-direction: column; padding: 12px 0 9px; gap: 10px; }
   .health { justify-content: start; gap: 5px; }
   .health-item { padding: 4px 5px; gap: 4px; font-size: 10px; }
-  .tabs { justify-content: space-between; gap: 4px; }
+  .tabs { gap: 0 12px; }
   .tabs a { font-size: 11px; gap: 4px; }
   .tabs .icon { width: 13px; }
   h1 { font-size: 29px; }
@@ -198,6 +198,8 @@ pre.raw, .language-card { white-space: pre-wrap; overflow-wrap: anywhere; font: 
 .explore-round { border-top: 1px solid var(--line, #d9dee7); }
 .explore-round:first-child { border-top: 0; }
 .report { white-space: pre-wrap; }
+.council-decision { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 16px; }
+#council-output summary, #council-output h4 { overflow-wrap: anywhere; }
 #explore-answer { width: 100%; margin: 0 0 .6rem; padding: .5rem .6rem; font: inherit; }
 
 .agent-item { border-top: 1px solid var(--line, #dce1e7); }

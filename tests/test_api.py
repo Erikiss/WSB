@@ -68,7 +68,7 @@ def assert_error(response, status, code):
 def test_health(client):
     response = client.get("/api/health")
     assert response.status_code == 200
-    assert response.json() == {"version": "0.1.0", "ok": True, "llm": "mock",
+    assert response.json() == {"version": "0.1.0", "ok": True, "llm": "mock", "council": "mock",
                                "arc_local": True, "models_local": {"pythia-14m": False}, "anthropic": False, "agent": True}
 
 
@@ -463,6 +463,10 @@ def test_explore_loop_measures_rounds_and_writes_a_report(client, tmp_path):
     assert [v["status"] for v in first["verdicts"]] == ["CONFIRMED", "REFUTED", "MEASURED", "CONFIRMED", "CONFIRMED"]
     assert [v["agree"] for v in first["verdicts"]][:3] == ["agree", "agree", "agree"]
     assert state["report"].startswith("Confirmed")
+    draft = client.get(f"/api/explore/{explore_id}/council-draft").json()["text"]
+    assert all(value in draft for value in (state["idea"], state["model"], first["question"], state["report"]))
+    assert '"status": "REFUTED"' in draft and '"dloss":' in draft
+    assert client.get("/api/council/latest").json() == {"council": None}
     assert client.get(f"/api/runs/{first['run_id']}").json()["source"] == "explore"
     assert client.get("/api/explore/latest").json()["explore"]["explore_id"] == explore_id
     assert module.ExploreTasks().get(explore_id)["state"]["report"] == state["report"]     # stored on disk
@@ -472,6 +476,7 @@ def test_explore_waits_for_the_researchers_answer(client):
     explore_id = client.post("/api/explore/start", json={"text": "[[mock-ask]] idea", "model": "neox-tiny"}).json()["explore_id"]
     task = _wait_explore(client, explore_id, until=("waiting", "done", "error"))
     assert task["status"] == "waiting" and task["state"]["waiting"] == "Rotation or permutation first?"
+    assert_error(client.get(f"/api/explore/{explore_id}/council-draft"), 409, "E_BAD_REQUEST")
     assert client.post(f"/api/explore/{explore_id}/answer", json={"answer": "rotation"}).json() == {"ok": True}
     task = _wait_explore(client, explore_id)
     assert task["status"] == "done"
