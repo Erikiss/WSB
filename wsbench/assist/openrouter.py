@@ -24,7 +24,7 @@ def chat(role: str, model_id: str, system: str, messages: list[dict]) -> dict:
     result = dict(ok=False, text="", model=model_id, prompt_tokens=0, completion_tokens=0,
                   cost_usd=0.0, error=None, finish_reason=None)
     if os.getenv("WSB_LLM") == "mock":
-        result.update(ok=True, text=mock.reply(role, messages), finish_reason="stop")
+        result.update(ok=True, text=mock.reply(role, messages, model_id), finish_reason="stop")
         return result
     if anthropic_api.handles(model_id):        # Claude models go to the Anthropic API when its key is set
         return anthropic_api.chat(role, model_id, system, messages)
