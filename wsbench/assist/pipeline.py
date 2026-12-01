@@ -42,6 +42,39 @@ def _syntax(message):
     return dict(line=None, col=None, code="E_SYNTAX", message=message)
 
 
+NO_TESTABLE = "no testable statement: the translator found no claim that the available operations can check"
+
+
+def translate_statements(call, text, model):
+    """The translate step of assist(): one call and at most one repair turn.
+
+    `call(messages)` returns a chat() reply dict. Returns (statements, errors, block, repaired): the valid statements,
+    the problems to report, the last wsl block (None when the call failed or its reply had no block; errors then holds
+    that one problem) and whether the repair turn was used. Without statements, errors ends with NO_TESTABLE.
+    """
+    messages = [{"role": "user", "content": f"Source text:\n<<<\n{text}\n>>>"}]
+    repaired = False
+    for attempt in range(2):
+        reply = call(messages)
+        block = _block(reply["text"], "wsl") if reply["ok"] else None
+        if block is None:
+            return [], [_syntax(reply["error"] or "missing wsl block")], None, repaired
+        statements, errors = _check(model, block)
+        if errors and attempt == 0:
+            diagnostics = "\n".join("line {line} col {col} {code} {message}".format(**e) for e in errors)
+            messages = [
+                *messages, {"role": "assistant", "content": reply["text"]},
+                {"role": "user", "content": f"Your WSL did not parse. Errors:\n{diagnostics}\n"
+                                            "Return the corrected wsl block only."},
+            ]
+            repaired = True
+            continue
+        break
+    if not statements:
+        errors = [*errors, _syntax(NO_TESTABLE)]
+    return statements, errors, block, repaired
+
+
 def _critic_entries(text, count):
     block = _block(text, "json")
     if block is None:
@@ -100,26 +133,9 @@ def assist(request: dict, submit) -> dict:
         result["parse_errors"].extend({"role": role, **error} for error in errors)
 
     source = f"Source text:\n<<<\n{text}\n>>>"
-    messages = [{"role": "user", "content": source}]
-    for attempt in range(2):
-        reply = call("translate", messages)
-        block = _block(reply["text"], "wsl") if reply["ok"] else None
-        if block is None:
-            record("translate", [_syntax(reply["error"] or "missing wsl block")])
-            return result
-        statements, errors = _check(model, block)
-        if errors and attempt == 0:
-            diagnostics = "\n".join("line {line} col {col} {code} {message}".format(**e) for e in errors)
-            messages = [
-                *messages, {"role": "assistant", "content": reply["text"]},
-                {"role": "user", "content": f"Your WSL did not parse. Errors:\n{diagnostics}\n"
-                                            "Return the corrected wsl block only."},
-            ]
-            continue
-        record("translate", errors)
-        break
-    if not statements:
-        record("translate", [_syntax("no testable statement: the translator found no claim that the available operations can check")])
+    statements, errors, block, _ = translate_statements(lambda messages: call("translate", messages), text, model)
+    record("translate", errors)
+    if block is None or not statements:
         return result
 
     proposed = [print_statement(stmt, with_label=False) for stmt in statements[:8]]

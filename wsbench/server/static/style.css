@@ -180,9 +180,9 @@ pre.raw, .language-card { white-space: pre-wrap; overflow-wrap: anywhere; font: 
   .mast-inner { align-items: start; flex-direction: column; padding: 12px 0 9px; gap: 10px; }
   .health { justify-content: start; gap: 5px; }
   .health-item { padding: 4px 5px; gap: 4px; font-size: 10px; }
-  .tabs { justify-content: space-between; gap: 4px; }
+  .tabs { justify-content: space-between; gap: 4px; flex-wrap: wrap; }
   .tabs a { font-size: 11px; gap: 4px; }
-  .tabs .icon { width: 13px; }
+  .tabs .icon { display: none; }
   h1 { font-size: 29px; }
   .page-heading { flex-wrap: wrap; gap: 10px; }
   .page-heading .actions button { padding: 6px 10px; font-size: 12px; }
