@@ -302,3 +302,24 @@ def test_latest_and_list_read_stored_files_once(client, monkeypatch):
     fresh.list()
     fresh.latest()
     assert loads == [second["council_id"]]            # summaries are cached; latest loads only the newest record
+
+
+def test_a_broken_character_in_a_model_reply_is_cleaned_and_the_record_stays_readable(client, monkeypatch):
+    # A provider can send a JSON-escaped unpaired surrogate. The record must still be stored and returned as UTF-8.
+    real_chat = openrouter.chat
+
+    def broken(role, model_id, system, messages):
+        reply = real_chat(role, model_id, system, messages)
+        if role == "council-review":
+            reply = dict(reply, text=reply["text"] + "\ud800")
+        return reply
+
+    monkeypatch.setattr(openrouter, "chat", broken)
+    council_id = start(client, execute=False)
+    record = wait(client, council_id)
+    assert record["status"] == "done" and record.get("storage_error") is None
+    texts = [review["reply"]["text"] for review in record["reviews"] if review.get("reply")]
+    assert texts and all("�" in text for text in texts)
+    for path in (f"/api/council/{council_id}", "/api/council/latest", f"/api/council/{council_id}/rows",
+                 f"/api/council/{council_id}/brief", "/api/council"):
+        assert client.get(path).status_code == 200, path

@@ -212,12 +212,19 @@ def _failed(model_id, exc):
                 error=f"E_INTERNAL: {type(exc).__name__}: {exc}"[:500], finish_reason=None)
 
 
+def _clean(text):
+    """Replace unpaired UTF-16 surrogates (a provider can send them JSON-escaped) with U+FFFD, so a reply can be
+    stored and returned by the API as UTF-8."""
+    return text if _utf8(text) else text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _normalise(raw, model_id):
     if not isinstance(raw, dict):
         raise TypeError(f"chat() returned {type(raw).__name__}, not a reply dict")
     reply = dict(raw)
-    reply.update(ok=raw.get("ok") is True, text=raw["text"] if isinstance(raw.get("text"), str) else "",
-                 model=raw.get("model") or model_id, error=None if raw.get("error") is None else str(raw["error"]),
+    reply.update(ok=raw.get("ok") is True, text=_clean(raw["text"]) if isinstance(raw.get("text"), str) else "",
+                 model=raw.get("model") or model_id,
+                 error=None if raw.get("error") is None else _clean(str(raw["error"])),
                  finish_reason=raw.get("finish_reason"), prompt_tokens=_count(raw.get("prompt_tokens")),
                  completion_tokens=_count(raw.get("completion_tokens")), cost_usd=_money(raw.get("cost_usd")))
     return reply

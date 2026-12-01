@@ -859,8 +859,13 @@ function drawExplore(task) {
   if (state?.stopped && !live) extra.append(el('p','meta','Stopped · ' + state.stopped));
   if (state?.report) extra.append(el('h3','','Report'), el('pre','raw report',state.report));
   if (state?.report_error) extra.append(notice('No report · ' + state.report_error));
-  if (state && !live) extra.append(button('Bring to Council', () => bringToCouncil(task)),
-    el('p','meta','Fills the Council tab\'s idea with this idea, the report and the measured rounds, for you to edit. Nothing starts by itself.'));
+  if (state && !live) {
+    const prose = el('input'); prose.type = 'checkbox'; prose.id = 'explore-bring-prose';
+    const proseLabel = el('label','meta'); proseLabel.htmlFor = 'explore-bring-prose';
+    proseLabel.append(prose, ' Also bring the report and the round questions (written by models; Fable may refuse)');
+    extra.append(button('Bring to Council', () => bringToCouncil(task, prose.checked)), proseLabel,
+      el('p','meta','Fills the Council tab\'s idea with this idea and the measured statements and numbers, for you to edit. Nothing starts by itself.'));
+  }
   if (extra.childElementCount) output.append(extra);
 }
 async function followExplore(id) {
@@ -936,7 +941,7 @@ function fableReasons({members, light, chairman}, text) {
   const fable = fableId(), reasons = [];
   if (members.includes(fable) && !light.includes(fable)) reasons.push(fable + ' is a full member: it reviews the other members\' statements.');
   if (chairman === fable) reasons.push(fable + ' chairs: it sees every candidate statement and the review numbers.');
-  if (members.includes(fable) && exploreMarks.some(mark => text.includes(mark))) reasons.push('The idea contains model-written text from Explore, and every member receives the idea, light members too.');
+  if (members.includes(fable) && text.includes(exploreMarks[0])) reasons.push('The idea contains model-written text from Explore, and every member receives the idea, light members too.');
   return reasons;
 }
 function councilFormChanged() {
@@ -1328,13 +1333,19 @@ function exploreDigestLine(v) {
   return '- ' + v.source + ' | ' + parts.join(', ');
 }
 // The researcher's hand-off from Explore: the idea, the report and the measured rounds, to edit before convening.
-function bringToCouncil(task) {
+function bringToCouncil(task, withProse = false) {
+  // By default only the researcher's idea and machine output (canonical statements, statuses, numbers) are brought:
+  // every member receives the idea, light members (Fable) too, and they must not get other models' prose.
   const state = task.state || {};
   const rounds = (state.rounds || []).filter(round => round.verdicts?.length);
   const parts = [(state.idea ?? task.request?.text ?? '').trim()];
-  if (state.report) parts.push(exploreMarks[0] + ' (written by a model):\n' + state.report.trim());
+  if (withProse) {
+    const prose = state.report ? [state.report.trim()] : [];
+    for (const round of rounds) prose.push('Round ' + round.n + ' question: ' + round.question);
+    if (prose.length) parts.push(exploreMarks[0] + ' (written by models):\n' + prose.join('\n'));
+  }
   if (rounds.length) parts.push(exploreMarks[1] + ' on ' + state.model + ' (statement | status and measured class, numbers):\n'
-    + rounds.map(round => 'Round ' + round.n + ': ' + round.question + '\n' + round.verdicts.map(exploreDigestLine).join('\n')).join('\n'));
+    + rounds.map(round => 'Round ' + round.n + '\n' + round.verdicts.map(exploreDigestLine).join('\n')).join('\n'));
   const limit = councilConfig?.max_text || 32000;
   let text = parts.filter(Boolean).join('\n\n');
   if (text.length > limit) {
@@ -1349,7 +1360,7 @@ function bringToCouncil(task) {
   navigate();
   councilFormChanged();
   $('council-prefill').hidden = false;
-  $('council-prefill').textContent = 'Filled from Explore run ' + task.explore_id + ': the idea' + (state.report ? ', the report' : '') + ' and ' + rounds.length
+  $('council-prefill').textContent = 'Filled from Explore run ' + task.explore_id + ': the idea' + (withProse ? ', the model-written report and questions' : '') + ' and ' + rounds.length
     + (rounds.length === 1 ? ' measured round' : ' measured rounds') + '. Edit it as you like; nothing starts until you convene.';
   $('council-idea').focus();
 }
