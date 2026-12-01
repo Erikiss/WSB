@@ -56,7 +56,7 @@ def rows(record):
                 majority=row.get("majority"), selected=cid in selected, rule_selected=cid in rule,
                 chair_selected=by_chair and cid in selected, chair_predict=chair_predict,
                 predictions_by_member=by_member.get(cid, {}), council_predict=(run.get("predictions") or {}).get(cid),
-                measured=verdict is not None, status=(verdict or {}).get("status"),
+                measured=tally.outcome(verdict) is not None, status=(verdict or {}).get("status"),
                 measured_class=tally.outcome(verdict), dloss=metrics.get("dloss"), rel=metrics.get("rel"),
                 control_ratio=(metrics.get("control") or {}).get("ratio"), passed=metrics.get("passed"),
                 total=metrics.get("total"), error=((verdict or {}).get("error") or {}).get("code"),

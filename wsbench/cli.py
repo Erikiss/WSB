@@ -106,8 +106,12 @@ def _council_run(args, tasks):
     from .exec.jobs import jobs
     try:
         text = sys.stdin.read() if args.idea == "-" else Path(args.idea).read_text(encoding="utf-8")
+        text.encode("utf-8")              # stdin may decode with surrogateescape: reject bytes that are not UTF-8
     except OSError as exc:
         print(exc, file=sys.stderr)
+        return 1
+    except UnicodeError as exc:
+        print(f"the idea is not UTF-8 text: {exc}", file=sys.stderr)
         return 1
     request = {"text": text, "model": args.model, "execute": not args.no_execute, "conclude": not args.no_conclude,
                "allow_light_chair": args.allow_light_chair}

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from wsbench.paths import home
 
+from . import tally
 from .engine import council, new_record, parameters
 
 COUNCIL_ID = re.compile(r"[0-9a-f]{32}")
@@ -39,7 +40,7 @@ def save(record):
         target = folder()
         target.mkdir(parents=True, exist_ok=True)
         tmp = target / f".council-{record['council_id']}.{os.getpid()}.{threading.get_ident()}.tmp"
-        tmp.write_text(json.dumps(record, ensure_ascii=False), "utf-8")
+        tmp.write_text(json.dumps(record), "utf-8")       # ASCII escapes: a lone surrogate in a reply is stored too
         os.replace(tmp, path(record["council_id"]))
         return None
     except (OSError, TypeError, ValueError) as exc:
@@ -98,7 +99,8 @@ def summary(record):
                 status=record.get("status"), stage=record.get("stage"), stopped=record.get("stopped"),
                 model=request.get("model"), idea=(request.get("text") or "")[:200], members=request.get("members"),
                 chairman=request.get("chairman"), decided_by=decision.get("by"),
-                selected=len(decision.get("selected") or []), measured=len(verdicts),
+                selected=len(decision.get("selected") or []),
+                measured=sum(tally.outcome(v) is not None for v in verdicts),
                 statuses=dict(Counter(v.get("status") for v in verdicts)), cost_usd=record.get("cost_usd"),
                 run_id=run.get("run_id"), error=record.get("error"), storage_error=record.get("storage_error"))
 
@@ -128,9 +130,13 @@ class CouncilTasks:
         """On the council thread only: write the record and keep a copy for readers."""
         copy = deepcopy(record)
         copy["storage_error"] = None
+        # A new council is in memory before its file exists, so that readers never load it as interrupted.
+        if record["status"] == "running":
+            with self._lock:
+                self._records.setdefault(council_id, copy)
         problem = save(copy)
-        copy["storage_error"] = record["storage_error"] = problem
         with self._lock:
+            copy["storage_error"] = record["storage_error"] = problem
             self._records[council_id] = copy
             self._evict()
         control["ready"].set()
@@ -163,9 +169,12 @@ class CouncilTasks:
 
     def get(self, council_id):
         with self._lock:
-            record = self._records.get(council_id)
+            record, control = self._records.get(council_id), self._control.get(council_id)
             if record is not None:
-                return deepcopy(record)
+                record = deepcopy(record)
+                if record["status"] == "running" and control is not None and control["stop"].is_set():
+                    record["cancel_requested"] = True    # the council thread may be waiting on a model call
+                return record
         return load(council_id)
 
     def wait(self, council_id, timeout=None):

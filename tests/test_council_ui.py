@@ -72,3 +72,9 @@ def test_the_page_carries_the_fable_warning_the_buttons_and_the_credits(page):
     for label in ("Download record (JSON)", "Download rows (JSON)", "Prepare agent message", "Bring to Council"):
         assert label in script
     assert "/api/agent/" not in script[script.index("async function prepareAgentMessage"):script.index("function agentSendTarget")]
+
+
+def test_a_reloaded_tab_shows_a_requested_cancel(page):
+    _, script = page
+    draw = script[script.index("function drawCouncil"):script.index("async function followCouncil")]
+    assert "record.cancel_requested" in draw       # GET /api/council/{id} marks a council whose cancel is pending

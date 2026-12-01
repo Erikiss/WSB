@@ -224,10 +224,12 @@ def test_cancel_reaches_a_terminal_status(client, monkeypatch):
     assert client.get(f"/api/council/{council_id}").json()["status"] == "running"
     assert client.get("/api/council/latest").json()["council"]["council_id"] == council_id
     assert client.post(f"/api/council/{council_id}/cancel").json() == {"ok": True}
+    pending = client.get(f"/api/council/{council_id}").json()          # what a reloaded tab reads
+    assert pending["status"] == "running" and pending["cancel_requested"] is True
     release.set()
     record = wait(client, council_id)
     assert record["status"] == "cancelled" and record["stopped"] == "cancelled" and record["finished"]
-    assert set(roles) == {"council-propose"} and record["decision"] is None
+    assert set(roles) == {"council-propose"} and record["decision"] is None and "cancel_requested" not in record
     assert store.load(council_id)["status"] == "cancelled"
 
 
@@ -255,6 +257,35 @@ def test_a_failed_write_is_reported_as_storage_error(client, tmp_path):
     assert client.get("/api/council/latest").json()["council"]["storage_error"] == record["storage_error"]
     assert client.get("/api/council").json()["councils"][0]["storage_error"] == record["storage_error"]
     assert store.load(council_id) is None
+
+
+def test_text_that_cannot_be_stored_as_utf8_is_rejected(client):
+    body = b'{"text": "Rotation \\ud83d of the residual stream", "model": "neox-tiny", "execute": false}'
+    response = client.post("/api/council/start", content=body, headers={"content-type": "application/json"})
+    assert_error(response, 400, "E_BAD_REQUEST")
+    assert "broken character" in response.json()["error"]["message"]
+    assert client.get("/api/council").json() == {"councils": []}
+    idea = "Die Rotation ändert nichts 🙂"
+    record = wait(client, start(client, text=idea, execute=False))
+    assert record["request"]["text"] == idea and record["storage_error"] is None
+    assert store.load(record["council_id"]) == record
+    record["decision"]["text"] = "a model reply can still carry a lone surrogate \udce4"
+    assert store.save(record) is None
+    assert store.load(record["council_id"])["decision"]["text"] == record["decision"]["text"]
+
+
+def test_a_council_just_started_is_never_reported_as_interrupted(client, monkeypatch):
+    tasks, seen, real_save = app_module.council_tasks, [], store.save
+
+    def save(record):
+        problem = real_save(record)                 # from here on the file is on disk
+        if not seen:
+            seen.append((tasks.latest()["status"], [row["status"] for row in tasks.list()]))
+        return problem
+
+    monkeypatch.setattr(store, "save", save)
+    record = wait(client, start(client, execute=False))
+    assert record["status"] == "done" and seen == [("running", ["running"])]
 
 
 def test_latest_and_list_read_stored_files_once(client, monkeypatch):

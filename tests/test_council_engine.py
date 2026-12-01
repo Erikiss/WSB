@@ -2,8 +2,13 @@
 
 Offline: WSB_LLM=mock, both API keys removed, no torch (the stand-in queue measures nothing).
 """
+import os
 import random
 import re
+import subprocess
+import sys
+import textwrap
+import threading
 from copy import deepcopy
 
 import pytest
@@ -11,9 +16,9 @@ import pytest
 from wsbench.assist import mock, openrouter
 from wsbench.assist.pipeline import AssistRequestError
 from wsbench.assist.prompts import TRANSLATE_SYSTEM
-from wsbench.council import engine, export, tally
+from wsbench.council import engine, export, store, tally
 from wsbench.council.prompts import TEMPLATES
-from wsbench.exec.verdict import agreement, prepare
+from wsbench.exec.verdict import agreement, failed, prepare
 from wsbench.lang.ast import reserved
 from wsbench.lang.card import LANGUAGE_CARD
 
@@ -121,7 +126,9 @@ def test_defaults_validation_and_the_light_chair_rule(monkeypatch):
                 {"text": "x", "chairman": FABLE}, {"text": "x", "members": [SOL, NEON], "chairman": FABLE},
                 {"text": "x", "budget_usd": 0}, {"text": "x", "budget_usd": 5.01}, {"text": "x", "budget_usd": True},
                 {"text": "x", "budget_usd": "1"}, {"text": "x", "execute": "yes"}, {"text": "x", "conclude": 1},
-                {"text": "x", "allow_light_chair": "yes"}, ["not", "a", "dict"]):
+                {"text": "x", "allow_light_chair": "yes"}, ["not", "a", "dict"],
+                {"text": "half an emoji \ud83d"}, {"text": "x", "members": [SOL, "x/model\udc80"]},
+                {"text": "x", "chairman": "x/chair\udce4"}):          # a lone surrogate cannot be stored as UTF-8
         with pytest.raises(AssistRequestError):
             engine.parameters(bad)
     monkeypatch.delenv("WSB_LLM")                                        # live mode without any key
@@ -391,6 +398,33 @@ def test_cancel_between_stages_and_during_the_measurement(monkeypatch):
     assert record["conclusion"]["table_text"].startswith("id | statement")
 
 
+def test_a_cancel_during_the_chairmans_conclusion_ends_cancelled(monkeypatch):
+    stop = threading.Event()
+
+    def conclude(role, model_id, messages, reply):
+        if role == "council-conclude":
+            stop.set()                                 # the cancel arrives while this call is in flight
+
+    spy = Spy(monkeypatch, conclude)
+    record, _ = convene(should_stop=stop.is_set)
+    assert (record["status"], record["stopped"], record["stage"]) == ("cancelled", "cancelled", "conclude")
+    assert record["conclusion"]["text"] == mock.COUNCIL_CONCLUSION and spy.roles()[-1] == "council-conclude"
+
+
+def test_a_cancel_during_the_proposals_wins_over_nothing_testable(monkeypatch):
+    stop = threading.Event()
+    empty = "```wsl\nmodel neox-tiny\n# claim: this is about rounding, not weights.\n```"
+
+    def propose(role, model_id, messages, reply):
+        stop.set()                                     # the cancel arrives while the proposals are written
+        return {**reply, "text": empty}
+
+    spy = Spy(monkeypatch, propose)
+    record, _ = convene(should_stop=stop.is_set)
+    assert (record["status"], record["stopped"], record["stage"]) == ("cancelled", "cancelled", "propose")
+    assert set(spy.roles()) == {"council-propose"} and record["decision"] is None
+
+
 def test_nothing_testable_stops_before_any_further_call(monkeypatch):
     empty = "```wsl\nmodel neox-tiny\n# claim: this is about rounding, not weights.\n```"
     spy = Spy(monkeypatch, lambda role, model_id, messages, reply: {**reply, "text": empty})
@@ -477,3 +511,49 @@ def test_a_council_of_light_members_has_no_reviews_and_the_chair_sees_no_votes(m
     assert len(rule) == len(record["tally"]["statements"]) and all(row["predict"] == "unknown" for row in rule)
     assert record["scores"]["majority"]["n_predicted"] == 0
     assert all(member["own"]["n_asked"] > 0 for member in record["scores"]["members"].values())
+
+
+def test_error_verdicts_are_not_counted_as_measured(monkeypatch):
+    class Unfetched(Queue):                            # every line but the first fails, as without the weights
+        def submit(self, script, predictions=None):
+            run_id = super().submit(script, predictions)
+            for verdict in self.runs[run_id]["verdicts"][1:]:
+                failed(verdict, "E_DOWNLOAD", "the weights are not downloaded")
+                agreement(verdict, predictions)
+            return run_id
+
+    Spy(monkeypatch)
+    record, _ = convene(queue=Unfetched())
+    first, scores = record["run"]["verdicts"][0]["label"], record["scores"]
+    assert scores["n_measured"] == scores["majority"]["n_asked"] == 1 and scores["statuses"]["ERROR"] == 6
+    assert sum(row["measured"] for row in scores["by_kind"].values()) == 1
+    assert sum(row["statuses"].get("ERROR", 0) for row in scores["by_kind"].values()) == 6
+    assert {row["duplicate_of"] or row["id"] for row in export.rows(record) if row["measured"]} == {first}
+    assert store.summary(record)["measured"] == 1
+
+
+def test_an_exiting_process_does_not_wait_for_member_calls_in_flight(tmp_path):
+    code = textwrap.dedent("""
+        import threading, time
+        from wsbench.assist import openrouter
+        from wsbench.council import engine
+
+        entered = threading.Event()
+
+        def slow(role, model_id, system, messages):    # a member call that takes a minute
+            entered.set()
+            time.sleep(60)
+
+        openrouter.chat = slow
+        request = {"text": "x", "model": "neox-tiny", "execute": False}
+        threading.Thread(target=engine.council, args=(request, None, None, None), kwargs={"council_id": "0" * 32},
+                         daemon=True).start()
+        assert entered.wait(30)
+        """)
+    env = {k: v for k, v in os.environ.items() if k not in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY")}
+    env.update(WSB_HOME=str(tmp_path), WSB_LLM="mock")
+    try:
+        result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=40)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the process waited for the member calls in flight")
+    assert result.returncode == 0, result.stderr

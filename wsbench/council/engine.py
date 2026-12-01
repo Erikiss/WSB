@@ -14,10 +14,10 @@ import re
 import subprocess
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
+from threading import Thread
 
 from wsbench import __version__
 from wsbench.assist import anthropic_api, openrouter
@@ -70,9 +70,18 @@ def _callable(model_id):
     return bool(os.getenv("OPENROUTER_API_KEY")) or anthropic_api.handles(model_id)
 
 
+def _utf8(text):
+    """Whether the text can be stored and sent as UTF-8: a lone UTF-16 surrogate cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _model_id(value, what):
     model_id = value.strip() if isinstance(value, str) else ""
-    if not model_id or len(model_id) > 200 or any(c.isspace() for c in model_id):
+    if not model_id or len(model_id) > 200 or any(c.isspace() for c in model_id) or not _utf8(model_id):
         raise AssistRequestError(f"{what} must be a model ID")
     return model_id
 
@@ -93,6 +102,8 @@ def parameters(request):
         raise AssistRequestError("text must be a non-empty string")
     if len(text) > MAX_TEXT:
         raise AssistRequestError(f"text must be at most {MAX_TEXT} characters")
+    if not _utf8(text):
+        raise AssistRequestError("text contains a broken character (an unpaired UTF-16 surrogate)")
     model = request.get("model", DEFAULT_MODEL)
     if not isinstance(model, str) or SHAPES.get(model, {}).get("family") not in {"neox", "grid"}:
         raise AssistRequestError("model must be a NeoX model or grid:task001 through grid:task400")
@@ -493,10 +504,27 @@ class _Council:
 
     @staticmethod
     def parallel(work, items):
-        if not items:
-            return []
-        with ThreadPoolExecutor(max_workers=len(items), thread_name_prefix="wsbench-council") as pool:
-            return list(pool.map(work, items))
+        """work(item) for every item at once, each on its own daemon thread; the results in item order. Not a
+        ThreadPoolExecutor: the interpreter joins pool workers at exit, so a server shutdown or the CLI's second
+        Ctrl-C would wait for the model calls in flight and even start their repair turns."""
+        results = [(None, None)] * len(items)
+
+        def run(n, item):
+            try:
+                results[n] = (work(item), None)
+            except BaseException as exc:          # re-raised on the council thread, as pool.map does
+                results[n] = (None, exc)
+
+        threads = [Thread(target=run, args=(n, item), name=f"wsbench-council-{n}", daemon=True)
+                   for n, item in enumerate(items)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for _, exc in results:
+            if exc is not None:
+                raise exc
+        return [value for value, _ in results]
 
     def reply_problem(self, reply, parse):
         """(parsed, problems) for a reply; a failed call or an unusable reply gives (None, [problem])."""
@@ -512,10 +540,10 @@ class _Council:
     def run(self):
         self.update()
         self.propose()
+        if self.cancelled():                      # a cancel wins over "no testable statement"
+            return self.record
         if not self.candidates:
             return self.finish("done", "no testable statement")
-        if self.cancelled():
-            return self.record
         self.review()
         if self.cancelled():
             return self.record
@@ -530,6 +558,8 @@ class _Council:
             self.record["conclusion"] = self.new_conclusion(skipped="cancelled")
             return self.finish("cancelled", "cancelled")
         self.conclude()
+        if self.cancelled():                      # a cancel sent while the chairman's conclude call was in flight
+            return self.record
         return self.finish("done")
 
     def propose(self):
@@ -796,10 +826,10 @@ class _Council:
         for sid in self.candidates:
             if measured[sid] is not None:
                 row = by_kind.setdefault(kinds[sid], {"measured": 0, "statuses": {}})
-                row["measured"] += 1
+                row["measured"] += tally.outcome(measured[sid]) is not None      # an ERROR verdict has no outcome
                 row["statuses"][measured[sid]["status"]] = row["statuses"].get(measured[sid]["status"], 0) + 1
         record["scores"] = dict(
-            n_measured=sum(v is not None for v in measured.values()),
+            n_measured=sum(tally.outcome(v) is not None for v in measured.values()),
             statuses=dict(Counter(v["status"] for v in measured.values() if v is not None)),
             outcomes={sid: tally.outcome(measured.get(cid)) for sid, cid in self.canonical.items()},
             members=members, chairman=chairman,

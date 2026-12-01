@@ -1225,6 +1225,7 @@ function councilPart(name, key, build, title) {
 function drawCouncil(record) {
   const live = record.status === 'running';
   if (!live) councilView.cancelling = false;
+  else if (record.cancel_requested) councilView.cancelling = true;   // also after a reload or in a second tab
   councilView.record = record;
   councilButtons(live);
   $('council-status').textContent = councilStatusText(record);
@@ -1336,7 +1337,12 @@ function bringToCouncil(task) {
     + rounds.map(round => 'Round ' + round.n + ': ' + round.question + '\n' + round.verdicts.map(exploreDigestLine).join('\n')).join('\n'));
   const limit = councilConfig?.max_text || 32000;
   let text = parts.filter(Boolean).join('\n\n');
-  if (text.length > limit) text = text.slice(0, limit - 60) + '\n[shortened to the council limit of ' + limit + ' characters]';
+  if (text.length > limit) {
+    let cut = limit - 60;
+    const unit = text.charCodeAt(cut - 1);
+    if (unit >= 0xD800 && unit <= 0xDBFF) cut--;      // never cut a surrogate pair (an emoji) in half
+    text = text.slice(0, cut) + '\n[shortened to the council limit of ' + limit + ' characters]';
+  }
   $('council-idea').value = text;
   if ([...$('council-target').options].some(o => o.value === state.model)) $('council-target').value = state.model;
   location.hash = 'council';

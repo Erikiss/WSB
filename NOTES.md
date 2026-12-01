@@ -113,7 +113,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
   - light: every member equal to `anthropic/claude-fable-5.2`;
   - chairman: `openai/gpt-6.2-sol`, which is also a member by default;
   - budget $1, measurement and conclusion on.
-- Limits: 2–5 unique members, an idea of at most 32,000 characters, a budget above $0 and at most $5, 8 statements per proposal, 8 selected, 16 measured. The tab offers pythia-14m and neox-tiny; the API and the CLI also take the grid targets `grid:task001` to `grid:task400`. In live mode at least two members must be callable (an `anthropic/` ID with `ANTHROPIC_API_KEY`, or any ID with `OPENROUTER_API_KEY`), otherwise the request gets HTTP 400.
+- Limits: 2–5 unique members, an idea of at most 32,000 characters that can be written as UTF-8 (a lone surrogate gets HTTP 400, and the CLI refuses an idea that is not UTF-8), a budget above $0 and at most $5, 8 statements per proposal, 8 selected, 16 measured. The tab offers pythia-14m and neox-tiny; the API and the CLI also take the grid targets `grid:task001` to `grid:task400`. In live mode at least two members must be callable (an `anthropic/` ID with `ANTHROPIC_API_KEY`, or any ID with `OPENROUTER_API_KEY`), otherwise the request gets HTTP 400.
 - Light rule: the dossier rule says Fable's input filter can refuse prompts that contain another model's output, so by default the Fable member is light. It proposes from the idea alone, predicts only its own statements, never reviews, and never sees another member's statements. A light member as chairman, and a Fable chairman who is not a member, gets HTTP 400 unless `allow_light_chair` is true. In the tab that is the tick "Let this light member chair"; in the CLI it is `--allow-light-chair`. A refusal is an ordinary failed call: a missing vote, or the rule decides.
 - The tab shows the existing warning "Fable may refuse prompts that contain other models' output.", with the reason, in three cases: Fable is made a full member, Fable chairs, or the idea carries Explore text (see "Bring to Council"). The warning shows in the form before the start, and again on the record of such a council.
 
@@ -126,7 +126,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
   - an unknown model is priced at $10 / $50 per 1M tokens;
   - a failed call that reported no usage stays at $0.
 - The guard is a heuristic, like Explore's. With the default members a council makes about 8 calls; the estimate is $0.15–0.25, which was not measured live.
-- Cancel is checked between stages and during the measurement, where it cancels the running script. A model call in flight is not interrupted: it can block for up to 180 s, and the Anthropic client retries. The tab shows "cancelling…" until the record reaches `cancelled`. Cancelling a finished council answers `{ok: true}`.
+- Cancel is checked between stages and during the measurement, where it cancels the running script. A model call in flight is not interrupted: it can block for up to 180 s, and the Anthropic client retries. An accepted cancel always ends `cancelled`, also when it arrives during the chairman's conclusion (whose text is kept) or during proposals that yield nothing testable. While it is pending, `GET /api/council/{id}` adds `cancel_requested: true` to the running record (never stored), so the tab shows "cancelling…" until the record reaches `cancelled`, also after a reload. Cancelling a finished council answers `{ok: true}`.
 
 ### Record, endpoints and command line
 
@@ -153,7 +153,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
   - `POST /api/council/{id}/cancel`
   - Unknown or malformed ids get 404 `E_NOT_FOUND`. Council runs appear in `/api/runs` with source `council`; `/api/run` and `/api/health` are unchanged.
 - CLI, without the web server: a decide-only run imports neither fastapi nor torch.
-  - `wsbench council run IDEA.txt|- --model pythia-14m [--members a,b,c] [--light x] [--chairman X] [--allow-light-chair] [--budget 1.0] [--no-execute] [--no-conclude] [--json OUT|-]` runs in the foreground with the same store. It prints the id, the decision, one line per verdict and the scores. Ctrl-C cancels, and a second Ctrl-C quits. Exit codes: 0 when done; 1 on an error, a cancel, a storage error or a bad request; 130 after a second Ctrl-C.
+  - `wsbench council run IDEA.txt|- --model pythia-14m [--members a,b,c] [--light x] [--chairman X] [--allow-light-chair] [--budget 1.0] [--no-execute] [--no-conclude] [--json OUT|-]` runs in the foreground with the same store. It prints the id, the decision, one line per verdict and the scores. Ctrl-C cancels, and a second Ctrl-C quits at once: the member calls run on daemon threads, so neither this nor stopping the server waits for calls in flight, whose cost is then not recorded. Exit codes: 0 when done; 1 on an error, a cancel, a storage error or a bad request; 130 after a second Ctrl-C.
   - `wsbench council list [--limit 20]`
   - `wsbench council show ID|latest [--json OUT|-] [--brief [--prose]] [--rows]`
   - `wsbench council export --all|ID... [--rows] [--out FILE]`, which writes NDJSON with one record or row per line.
@@ -180,6 +180,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
   - predictions_by_member, keyed by member model ID so that rows aggregate across councils;
   - measured, status, measured_class, dloss, rel, control_ratio, passed, total, error, agree, agree_chair, decided_by, seal.
   - chair_selected, chair_predict and agree_chair refer to the chairman only; they are False or None when the rule decided.
+  - measured is true only for a verdict with an outcome (CONFIRMED, REFUTED or MEASURED). An ERROR row, such as missing weights or a line cancelled before it ran, keeps its status and error with measured false. `scores.n_measured`, `scores.by_kind[kind].measured` and the list summary count the same way.
   - Ways to get the rows: `GET /api/council/{id}/rows`, `show --rows`, `export --rows`.
 - `brief(record)` is deterministic plain text for the Claude agent: the idea, the decision (ids, statements, predictions), the measured results as digest rows, the scores, and what remains open. What remains open is computed: disagreements with the prediction, statements without a majority, errors, single-draw statements and unmeasured candidates. It contains no model prose unless `prose=1` or `--prose` is given.
 - Random draws: statements that use orth, orth1, gl, randperm or uniform(...) are flagged `random_draw`. Their numbers come from a single draw and are indicative only. The random control behind every edit's `control_ratio` is also a single draw and is not flagged. Nothing in the council uses `control_ratio`, but later processing must guard its sign.
@@ -204,7 +205,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
 
 ### Verified offline, not verified live
 
-- Offline tests: 64 council tests, mock only, with both API keys removed. The full suite passed 189 tests, 9 deselected. The tests cover:
+- Offline tests: 72 council tests, mock only, with both API keys removed. The full suite passed 197 tests, 9 deselected. The tests cover:
   - validation and the light-chair rule;
   - the lifecycle through the API with and without a measurement;
   - labels and shuffles;
@@ -224,7 +225,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
   - a full council with every section and a verdict detail with tensor views;
   - both downloads;
   - "Prepare agent message": it filled the box and sent nothing;
-  - cancel: "cancelling…", then `cancelled` during the measurement;
+  - cancel: "cancelling…", then `cancelled` during the measurement, and "cancelling…" kept across a reload;
   - "Bring to Council" from a mock Explore run;
   - the credits line;
   - crafted records: a failing chairman with a missing review and a fallback substitution, a budget stop, nothing testable, an interrupted record, and a light chairman with no decision and a storage error;

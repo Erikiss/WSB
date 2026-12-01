@@ -74,6 +74,16 @@ def test_council_cli_runs_lists_shows_and_exports(tmp_path, capsys, monkeypatch)
     assert "E_BAD_REQUEST" in capsys.readouterr().err
 
 
+def test_council_cli_rejects_an_idea_that_is_not_utf8(tmp_path, capsys, monkeypatch):
+    idea = tmp_path / "idea.txt"
+    idea.write_bytes(b"Die Rotation des Residualstroms \xe4ndert nichts.\n")    # Latin-1, not UTF-8
+    assert cli.main(["council", "run", str(idea), "--model", "neox-tiny", "--no-execute"]) == 1
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Die Rotation \udce4ndert nichts."))   # read with surrogateescape
+    assert cli.main(["council", "run", "-", "--model", "neox-tiny", "--no-execute"]) == 1
+    assert capsys.readouterr().err.count("the idea is not UTF-8 text") == 2
+    assert store.CouncilTasks().list() == []                                  # no council was started
+
+
 def test_council_cli_needs_no_web_server_modules(tmp_path):
     idea = tmp_path / "idea.txt"
     idea.write_text("An idea.", encoding="utf-8")
