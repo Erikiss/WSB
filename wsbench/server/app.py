@@ -17,6 +17,8 @@ from wsbench.agent.sessions import AgentError, sessions as agent_sessions
 from wsbench.agent.sessions import available as agent_sessions_available
 from wsbench.assist.explore_tasks import tasks as explore_tasks
 from wsbench.assist.tasks import tasks as assist_tasks
+from wsbench.council import engine as council_engine, export as council_export
+from wsbench.council.store import tasks as council_tasks
 from wsbench.exec.jobs import JobError, jobs
 from wsbench.lang.card import LANGUAGE_CARD
 from wsbench.lang.hints import hints
@@ -199,6 +201,57 @@ def explore_cancel(explore_id: str):
     if not explore_tasks.cancel(explore_id):
         return error(404, "E_NOT_FOUND", "unknown explore request")
     return {"ok": True}
+
+
+def _council_submit(script, predictions=None):
+    return jobs.submit(script, predictions, source="council")
+
+
+@app.post("/api/council/start")
+def council_start(payload: dict):
+    return {"council_id": council_tasks.start(payload, _council_submit, jobs.snapshot, jobs.cancel)}
+
+
+@app.get("/api/council")
+def council_list(limit: int = Query(20, ge=1, le=200)):
+    return {"councils": council_tasks.list(limit)}
+
+
+@app.get("/api/council/config")
+def council_config():
+    return council_engine.config()
+
+
+@app.get("/api/council/latest")
+def council_latest():
+    return {"council": council_tasks.latest()}
+
+
+def _unknown_council():
+    return error(404, "E_NOT_FOUND", "unknown council")
+
+
+@app.get("/api/council/{council_id}")
+def council_status(council_id: str):
+    record = council_tasks.get(council_id)
+    return _unknown_council() if record is None else record
+
+
+@app.get("/api/council/{council_id}/rows")
+def council_rows(council_id: str):
+    record = council_tasks.get(council_id)
+    return _unknown_council() if record is None else {"rows": council_export.rows(record)}
+
+
+@app.get("/api/council/{council_id}/brief")
+def council_brief(council_id: str, prose: bool = False):
+    record = council_tasks.get(council_id)
+    return _unknown_council() if record is None else {"text": council_export.brief(record, prose=prose)}
+
+
+@app.post("/api/council/{council_id}/cancel")
+def council_cancel(council_id: str):
+    return {"ok": True} if council_tasks.cancel(council_id) else _unknown_council()
 
 
 class AgentStart(BaseModel):
