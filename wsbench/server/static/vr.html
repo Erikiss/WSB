@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#0d1420">
+  <title>WSBench · 3D / VR</title>
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1420; color: #e6ebf2;
+      font: 13px/1.45 Inter, "Open Sans", system-ui, sans-serif; }
+    canvas { display: block; touch-action: none; }
+    #hud { position: fixed; right: 12px; bottom: 12px; max-width: min(520px, calc(100vw - 24px)); pointer-events: none; }
+    summary { cursor: pointer; color: #9db7ff; }
+    #hud > * { pointer-events: auto; }
+    #hud h1 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+    #hud h1 a { color: #9db7ff; text-decoration: none; font-weight: 400; margin-left: 8px; font-size: 12px; }
+    #hud p { margin: 4px 0; color: #a9b6c8; }
+    #vr-statement { font: 12px "IBM Plex Mono", "DejaVu Sans Mono", Consolas, monospace; color: #e6ebf2;
+      background: #162133; border: 1px solid #2a3a55; border-radius: 4px; padding: 6px 8px; white-space: pre-wrap;
+      word-break: break-word; margin: 6px 0; }
+    #vr-status { font-weight: 600; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    button { font: inherit; color: #e6ebf2; background: #1d2c45; border: 1px solid #3a4f75; border-radius: 4px;
+      padding: 7px 12px; cursor: pointer; }
+    button.primary { background: #2f5fe0; border-color: #2f5fe0; }
+    button:disabled { opacity: .45; cursor: default; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <h1>WSBench · 3D / VR <a href="/">← workbench</a></h1>
+    <details><summary>How to use</summary><p id="vr-help">Drag a layer onto another layer to swap them, or into the bin to delete it. Drag a head onto a
+      head of the same layer to permute them. Drag a tool chip onto the stream, a layer, an MLP or a head.
+      Every gesture becomes one WSL statement and is measured. Drag empty space to look around; scroll or pinch to zoom.
+      In the headset: point and pull the trigger (or pinch) to grab.</p></details>
+    <div id="vr-statement" aria-label="Current statement">…</div>
+    <p><span id="vr-status" role="status">Loading…</span> <span id="vr-metrics"></span></p>
+    <div class="row">
+      <button id="enter-vr" class="primary" disabled>Enter VR</button>
+      <button id="enter-ar" hidden>Enter passthrough</button>
+      <button id="undo">Undo</button>
+      <button id="reset">Reset</button>
+    </div>
+    <p id="xr-note"></p>
+  </div>
+  <script type="module" src="/static/vr.js"></script>
+</body>
+</html>

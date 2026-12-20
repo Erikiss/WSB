@@ -79,6 +79,15 @@ def language():
                          for name in names]}
 
 
+@app.get("/api/models")
+def models():
+    """The transformer targets with their geometry, for views that draw the model (the VR page)."""
+    from wsbench.models.registry import SHAPES
+    local = {"neox-tiny": True, "pythia-14m": pythia_local()}
+    return [dict(name=name, local=local[name], **{k: SHAPES[name][k] for k in ("n_layers", "n_heads", "d", "d_mlp")})
+            for name in local]
+
+
 @app.post("/api/parse")
 def check(payload: Script):
     statements, errors = parse(payload.script)
@@ -90,7 +99,7 @@ def check(payload: Script):
 
 @app.post("/api/run")
 def run(payload: Script):
-    source = payload.source if payload.source in ("editor", "arc") else "editor"
+    source = payload.source if payload.source in ("editor", "arc", "vr") else "editor"
     return {"run_id": jobs.submit(payload.script, source=source)}
 
 
@@ -294,6 +303,11 @@ def agent_interrupt(conv_id: str):
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/vr")
+def vr():
+    return FileResponse(STATIC / "vr.html")
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

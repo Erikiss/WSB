@@ -9,6 +9,8 @@ This folder lets you run WSBench in a private Codespace and open it from a table
 3. **Open the app.** In the Codespace, open the Ports panel and click the globe next to port 8765 ("WSBench"). The address looks like `https://<name>-8765.app.github.dev`. Keep the port visibility on **Private**: the app has no login of its own, and only your GitHub account can then open the link.
 4. **Check.** The header should show `LLM live`. If it shows `no-key`, the secret was added after the Codespace was created: stop and restart the Codespace, or run `bash .devcontainer/start.sh` in its terminal.
 
+**Meta Quest.** Open the same address with `/vr` at the end in the Meta Quest Browser, sign in to GitHub there, and choose "Enter VR". The page also works with a mouse or touch.
+
 The server restarts on every Codespace start. Its log is `/tmp/wsbench.log`. Stop the Codespace when you are done, so it does not use up your free hours.
 
 If your API key does not belong to the Default workspace of your Anthropic organisation, set the environment variable `WSB_ANTHROPIC_WORKSPACE` to that workspace's ID (visible in the Console URL), so the link to the session in the Agent tab opens the right page.
