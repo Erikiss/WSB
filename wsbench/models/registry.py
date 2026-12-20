@@ -90,7 +90,10 @@ def _load_model(name: str, directory: Path | None) -> Model:
         verify_pythia(directory)
         cfg = neox.cfg_from_hf_config(json.loads((directory / 'config.json').read_text()))
         W0 = {key: tensor.to(torch.float64) for key, tensor in load_file(directory / 'model.safetensors').items()}
-        tokens = Tokenizer.from_file(str(directory / 'tokenizer.json')).encode(PROBE_TEXT).ids
+        tokenizer = Tokenizer.from_file(str(directory / 'tokenizer.json'))
+        if hasattr(tokenizer, 'compile'):      # tokenizers 1.0: only the compiled tokenizer encodes
+            tokenizer = tokenizer.compile()
+        tokens = tokenizer.encode(PROBE_TEXT).ids
         assert len(tokens) == 149, 'unexpected Pythia probe token count'
         ids = torch.tensor([tokens])
     else:
