@@ -203,3 +203,5 @@ pre.raw, .language-card { white-space: pre-wrap; overflow-wrap: anywhere; font: 
 .agent-item { border-top: 1px solid var(--line, #dce1e7); }
 .agent-item:first-child { border-top: 0; }
 .agent-user pre { background: #eef4ff; }
+.vr-link { margin-left: auto; border: 1px solid var(--line); border-radius: 4px; padding: 5px 9px; font: 11px var(--mono); color: var(--blue); text-decoration: none; white-space: nowrap; }
+.vr-link:hover { border-color: var(--blue); }

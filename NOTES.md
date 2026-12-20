@@ -35,7 +35,7 @@ Set `WSB_LLM=mock` for the offline assist demonstration. A live session reads `O
 
 ## Run history
 
-- Every script run is stored as a JSON file in `WSB_HOME/history/` (the 50 newest are kept): script, verdicts, status and source (`editor`, `arc`, `assist`, `explore`, `council` or `agent`). A running script is saved at most every two seconds and when it ends.
+- Every script run is stored as a JSON file in `WSB_HOME/history/` (the 50 newest are kept): script, verdicts, status and source (`editor`, `arc`, `vr`, `assist`, `explore`, `council` or `agent`). A running script is saved at most every two seconds and when it ends.
 - `GET /api/runs` lists the 20 newest runs. `GET /api/runs/{run_id}` also answers for runs of an earlier server process, and adds `script`, `source` and `created` to the response.
 - After a page reload the Editor shows its most recent run again, including one that is still running, and the Assist tab shows its most recent measured script.
 - A run that was in progress when the server stopped is shown as `cancelled`; its unfinished statements get `E_RUNTIME` with the message `interrupted: the server restarted before this statement finished`.
@@ -290,3 +290,20 @@ The four-thread CPU run used the unmodified float32 trainer. The validation proc
 - On 2026-11-25, all three default models returned a live completion through OpenRouter in 35.90 seconds. The test reported USD 0.046960 for `anthropic/claude-fable-5.2`, USD 0.000000 for `openai/gpt-6.2-sol` and USD 0.024789 for `google/gemini-4-neon`, totaling USD 0.071749. [GitHub Actions run](https://github.com/Erikiss/WSB/actions/runs/45612629646)
 - The complete offline suite passed 97 tests. The three Appendix A–C kernel files matched the supplied source byte for byte. A wheel installation check loaded the CLI, bundled WSL examples and static application.
 - The Cloud preview on port 3000 uses mock Assist. The verified modular-addition checkpoints are available in this Cloud computer's default cache; the source archive can regenerate them by running the D.3 example.
+
+## 3D / VR view
+
+- `/vr` (linked in the header as "3D / VR view") shows a transformer target as a tower: one slab per layer with its heads and its MLP, the residual stream as a column, embed and unembed as blocks. It works with a mouse, with touch and in WebXR (Meta Quest: controllers or hand pinch). The code is `wsbench/server/static/vr.html` and `vr.js`.
+- Every drag adds one op to a single WSL statement, and the statement is measured after each gesture with `POST /api/run` (source `vr`), so the Editor's executor decides every status:
+  - a layer onto another layer: `swap(L[i], L[j])`; a layer into the bin: `delete(L[i])`;
+  - a head onto a head of the same layer: `permute(L[i].heads, perm([...]))`;
+  - a tool chip onto the stream: `fold_ln()`, `center_writers()`, `ln_to_rms()`, `rotate(resid, orth1)`, `rotate(resid, orth)`, `scale(resid, 2)`; "rotate (any R)" onto one layer: `rotate(resid, orth, layers=[i], embed=false, unembed=false)`;
+  - a chip onto an MLP: `permute`, `rotate` or `scale(…, uniform(0.5, 2))`; onto a head: `vo(…, gl)` or `qk(…, gl, dims=pass)`.
+- Indices are positions in the current arrangement: after a swap, `L[1]` is the layer that now sits in slot 1, and `H[h]` is the head that now sits at place h. The tower stays in the edited arrangement; Undo drops the last op, Reset all.
+- The claim is chosen automatically: `edit` if any op is a swap, a delete or a one-layer rotation; `reparam` if all ops are `fold_ln`, `center_writers` or `ln_to_rms`; otherwise `gauge`. The "claim" button overrides it (`gauge`, `reparam`, `approx(0.05)`, `edit`).
+- After a measurement the parts whose tensors changed glow in the status colour, the left panel shows the verdict and its numbers, and the small panel shows `after − before` of the most changed weight matrix (`/api/tensor`, at most 64 × 64 cells).
+- `GET /api/models` returns the geometry of neox-tiny and pythia-14m and whether each is available locally.
+- three.js r187 (MIT) is vendored as one minified file as `static/three.min.js` (licence beside it), built with `esbuild --bundle --format=esm --minify` from `three/build/three.module.js`. The page loads nothing from another host.
+- On a Quest: WebXR needs HTTPS or localhost. Either open the Codespace address (`https://<name>-8765.app.github.dev/vr`) in the Meta Quest Browser and sign in to GitHub there, or connect the headset by USB and run `adb reverse tcp:8765 tcp:8765`, then open `http://localhost:8765/vr`. "Enter passthrough" appears when the browser offers `immersive-ar`.
+- Not verified on a headset: no Quest was available in the development environment. Checked in headless Chromium on neox-tiny and pythia-14m: mouse drags for every gesture kind, Undo and Reset, and the ray-based grab that the controllers share with the mouse. Session start, controller poses and hand pinch are untested.
+- `registry.py` compiles the tokenizer when `tokenizers` 1.0 is installed, where only the compiled tokenizer encodes; with 1.0 pythia-14m failed with `E_RUNTIME` before. The base loss is unchanged (4.3177).
